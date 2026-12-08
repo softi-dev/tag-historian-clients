@@ -1,23 +1,38 @@
 # Tag Historian for Home Assistant
 
-Keep long-term history for the sensors you actually care about, in
-[Tag Historian](https://taghistorian.com) — a small, cheap time-series
-database — without editing `configuration.yaml` and without restarting Home
-Assistant.
+Home Assistant's recorder keeps about ten days of readings unless you tell it
+otherwise. This integration sends the sensors you pick to
+[Tag Historian](https://taghistorian.com), a hosted time-series database, which
+keeps them:
 
-You pick the entities in a normal Home Assistant dialog. The dialog tells you
-how many series your plan allows, how many you have left, and what your
-selection will cost against your daily reading allowance — all read live from
-your own account, so the numbers on screen are your numbers.
+- **Ten years of hourly history, on every plan.** Every reading for as long as
+  your plan keeps full resolution, then the hourly minimum, maximum, average and
+  count for ten years - see
+  [how long data is kept](https://taghistorian.com/docs/retention).
+- **The years Home Assistant already has come along.** Setup brings its
+  long-term statistics and the recorder's last days into Tag Historian, outside
+  your daily reading allowance. See [Import your history](#import-your-history).
+- **Replace a device and keep its history.** Give the new entity the old one's
+  id and the old series carries on. If the new device had already started a
+  series of its own, the two are merged into one history under the old name -
+  you choose on a Repairs card, or let the integration do it - and the
+  merged-in series stops counting against your plan. A merge can be undone in Tag Historian Explorer. See
+  [When you rename an entity](#when-you-rename-an-entity).
+- **On/off history too.** Lights, switches, fans, automations, helpers and
+  binary sensors (on/off) and covers (open/closed) are stored as 1 and 0, so a
+  chart shows when the heat pump ran. See [What one entity costs](#what-one-entity-costs).
+- **No YAML.** You pick the entities in a normal Home Assistant dialog, which
+  shows how many series your plan allows, how many you have left, and what your
+  selection will cost against your daily reading allowance - read live from
+  your own account. Changing the selection later needs no restart.
 
-This repository is the public home of Tag Historian's client-side
-integrations. Besides this Home Assistant integration it ships the official
-[Python client](python-client/), an [MCP server](mcp-server/) for Claude
-Desktop and other AI assistants, a tool that [copies your history out of
-InfluxDB](influxdb-migration/) and a [Grafana dashboard](grafana/) for Home
-Assistant entities, and it carries the documentation and public image name of
-the [collector](collector/) for MQTT, OPC UA, Sparkplug B and Modbus TCP —
-see [Also in this repository](#also-in-this-repository).
+**[Try the demo](https://app.taghistorian.com/demo)** - no account needed -
+or **[create a free account](https://taghistorian.com/?from=hacs#signup)**, then
+[install](#install) and [set up](#set-up) the integration.
+
+The Python client, the MCP server for AI assistants, the InfluxDB copy tool,
+the Grafana dashboard and the collector live in this repository too - see
+[Also in this repository](#also-in-this-repository).
 
 ## Running InfluxDB for Home Assistant? Keep it, or drop the server
 
@@ -32,7 +47,7 @@ history you already have comes along.
 copied history and live alike — and Grafana can still draw it, through Grafana
 Labs' Infinity data source and the dashboard in step 3 rather than your old
 InfluxDB queries. The live sending moves to this integration, with a picker in
-place of your `include` filter. Without HACS, Home Assistant's own InfluxDB
+place of your `include` filter. Without it, Home Assistant's own InfluxDB
 integration can keep doing it: Tag Historian speaks the InfluxDB v2 write API,
 so that switch is the integration's own dialog, and the filter stays as it is.
 
@@ -60,7 +75,7 @@ numbers. And it is a paid service past the free plan's tags.
 2. **Switch the live data to Tag Historian** straight after the copy's last
    catch-up run, one of two ways — and only one of them, because both would
    send every reading twice:
-   - **This integration**, if you can install HACS: [install](#install) and
+   - **This integration**, if you can install it: [install](#install) and
      [set it up](#set-up), pick the entities the copy took, then delete the
      InfluxDB entry, or leave it writing to your own InfluxDB if you are keeping
      that too. It names a tag after the entity id, as the copy does — unless
@@ -92,10 +107,11 @@ anything, and the history of entities your InfluxDB never had.
 
 ## This one, or the built-in integration?
 
-This one, if you can install HACS: it is the way Tag Historian recommends
+This one, if you can install it - from the Marketplace, or HACS before Home
+Assistant 2026.11: it is the way Tag Historian recommends
 sending Home Assistant history, on
 [taghistorian.com](https://taghistorian.com/docs/home-assistant-hacs) and on the
-Explorer's first screen. Without HACS, Home Assistant's **built-in `influxdb`
+Explorer's first screen. Otherwise, Home Assistant's **built-in `influxdb`
 integration works** with Tag Historian
 too — its setup is at
 [taghistorian.com/docs/home-assistant](https://taghistorian.com/docs/home-assistant) —
@@ -149,16 +165,22 @@ state class, so a meter is a meter in Tag Historian too.
 
 ## Install
 
-### Through HACS
+### From the Marketplace
 
-[![Open your Home Assistant instance and open the Tag Historian repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=softi-dev&repository=tag-historian-clients&category=integration)
+[![Open your Home Assistant instance and open the Tag Historian repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=softi-dev&repository=tag-historian-clients&category=integration)
 
-Tag Historian is in the HACS default list. In HACS, search for **Tag Historian**,
-press **Download**, and restart Home Assistant.
+Since Home Assistant 2026.11, HACS is built in as the Marketplace. Open
+**Settings → Marketplace**, search for **Tag Historian**, press **Install**,
+and **Install** again in the dialog. Home Assistant then opens the setup by
+itself, or asks for a restart first.
 
-The button above is the shortcut: it opens the integration in HACS on your own
-Home Assistant, through My Home Assistant, which asks for your Home Assistant's
-address the first time.
+On an older Home Assistant the same store is HACS, where Tag Historian is in
+the default list: search for **Tag Historian**, press **Download**, and restart
+Home Assistant.
+
+The button above is the shortcut: it opens the integration in the Marketplace
+(or HACS) on your own Home Assistant, through My Home Assistant, which asks for
+your Home Assistant's address the first time. It installs nothing by itself.
 
 ### By hand
 

@@ -75,6 +75,16 @@ CONF_IMPORT_ON_SETUP: Final = "import_on_setup"
 
 DEFAULT_HOST: Final = "api.taghistorian.com"
 
+# Where somebody who has no account yet signs up, offered on the Connect screen
+# (config.step.user, placeholder signup_url): the sign-up form on
+# taghistorian.com, ?from=hacs so a sign-up can say it began here. It is a
+# placeholder rather than part of the sentence because hassfest refuses a URL
+# in a translation string ("please use description placeholders instead").
+# The website has its home page, and so its form, in these languages besides
+# English; the form creates the account in the language of the page it is on.
+SIGNUP_URL: Final = "https://taghistorian.com/?from=hacs#signup"
+SIGNUP_LANGUAGES: Final = ("sv", "de", "es", "fr", "pt")
+
 # The three write-path limits below are PROTOCOL facts, not plan facts, so they
 # are safe to hold as constants. Each mirrors a named constant on the API side.
 

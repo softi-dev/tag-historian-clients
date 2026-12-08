@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Mit Tag Historian verbinden",
-        "description": "Fügen Sie einen API-Schlüssel mit der Berechtigung Write ein. Erstellen Sie ihn in Tag Historian Explorer unter API-Schlüssel: Klicken Sie auf Neuen Schlüssel erstellen, geben Sie ihm einen Namen und lassen Sie die Berechtigung auf Write, womit sich der Dialog öffnet. Ein Read-Schlüssel kann nichts senden. Der Schlüssel wird jetzt gegen Ihr Konto geprüft; Messwerte werden erst gesendet, wenn Sie gewählt haben, für welche Entitäten die Historie gespeichert werden soll.",
+        "description": "Fügen Sie einen API-Schlüssel mit der Berechtigung Write ein. Noch kein Konto? Registrieren Sie sich unter {signup_url}. Erstellen Sie ihn in Tag Historian Explorer unter API-Schlüssel: Klicken Sie auf Neuen Schlüssel erstellen, geben Sie ihm einen Namen und lassen Sie die Berechtigung auf Write, womit sich der Dialog öffnet. Ein Read-Schlüssel kann nichts senden. Der Schlüssel wird jetzt gegen Ihr Konto geprüft; Messwerte werden erst gesendet, wenn Sie gewählt haben, für welche Entitäten die Historie gespeichert werden soll.",
         "data": {
           "host": "Host",
           "api_key": "API-Schlüssel"
