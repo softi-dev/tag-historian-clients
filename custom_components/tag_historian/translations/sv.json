@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Anslut till Tag Historian",
-        "description": "Klistra in en API-nyckel med behörigheten Write. Inget konto än? Registrera dig på {signup_url}. Skapa en i Tag Historian Explorer under API-nycklar: tryck på Skapa ny nyckel, ge den ett namn och låt Behörighet stå kvar på Write, som dialogen öppnas med. En Read-nyckel kan inte skicka något. Nyckeln kontrolleras mot ditt konto nu; inga mätvärden skickas förrän du har valt vilka entiteter du vill spara historik för.",
+        "description": "Klistra in en API-nyckel med behörigheten Write. Inget konto än? Registrera dig på {signup_url}. Skapa nyckeln i Tag Historian Explorer under API-nycklar: tryck på Skapa ny nyckel, ge den ett namn och låt Behörighet stå kvar på Write, som dialogen öppnas med. En Read-nyckel kan inte skicka något. Nyckeln kontrolleras mot ditt konto nu; inga mätvärden skickas förrän du har valt vilka entiteter du vill spara historik för.",
         "data": {
           "host": "Värd",
           "api_key": "API-nyckel"

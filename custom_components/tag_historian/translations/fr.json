@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Se connecter à Tag Historian",
-        "description": "Collez une clé API avec la portée Write. Pas encore de compte ? Inscrivez-vous sur {signup_url}. Créez-la dans Tag Historian Explorer, sous Clés API : cliquez sur Créer une clé, donnez-lui un nom et laissez Portée sur Write, valeur avec laquelle la boîte de dialogue s’ouvre. Une clé Read ne peut rien envoyer. La clé est vérifiée auprès de votre compte maintenant ; aucune mesure n’est envoyée tant que vous n’avez pas choisi les entités dont conserver l’historique.",
+        "description": "Collez une clé API avec la portée Write. Pas encore de compte ? Inscrivez-vous sur {signup_url}. Créez la clé dans Tag Historian Explorer, sous Clés API : cliquez sur Créer une clé, donnez-lui un nom et laissez Portée sur Write, valeur avec laquelle la boîte de dialogue s’ouvre. Une clé Read ne peut rien envoyer. La clé est vérifiée auprès de votre compte maintenant ; aucune mesure n’est envoyée tant que vous n’avez pas choisi les entités dont conserver l’historique.",
         "data": {
           "host": "Hôte",
           "api_key": "Clé API"

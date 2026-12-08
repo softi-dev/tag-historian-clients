@@ -1612,3 +1612,29 @@ def test_no_translation_carries_a_url_of_its_own() -> None:
         description = json.loads(text)["config"]["step"]["user"]["description"]
         assert "{signup_url}" in description, f"{path.name}: the Connect screen offers sign-up"
 
+
+
+# The word for "the key" in each language, so the step after the sign-up sentence
+# cannot be read as "create an account".
+_KEY_AFTER_SIGNUP = {
+    "en.json": "Create the key",
+    "sv.json": "Skapa nyckeln",
+    "de.json": "Erstellen Sie den Schlüssel",
+    "es.json": "Crea la clave",
+    "fr.json": "Créez la clé",
+    "pt.json": "Crie a chave",
+    "pt-BR.json": "Crie a chave",
+}
+
+
+def test_the_step_after_sign_up_names_the_key_not_a_pronoun() -> None:
+    paths = sorted(TRANSLATIONS_DIR.glob("*.json"))
+    assert {p.name for p in paths} == set(_KEY_AFTER_SIGNUP)
+    for path in paths:
+        description = json.loads(path.read_text(encoding="utf-8"))["config"]["step"]["user"][
+            "description"
+        ]
+        after = description.split("{signup_url}", 1)[1].lstrip(". ")
+        assert after.startswith(_KEY_AFTER_SIGNUP[path.name]), (
+            f"{path.name}: right after the sign-up sentence, say which thing to create"
+        )
