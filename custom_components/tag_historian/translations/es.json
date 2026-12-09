@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Conectar con Tag Historian",
-        "description": "Pega una clave de API con el permiso Write. Créala en Tag Historian Explorer, en Claves de API: pulsa Crear clave nueva, ponle un nombre y deja Permiso en Write, que es como se abre el diálogo. Una clave Read no puede enviar nada. La clave se comprueba ahora con tu cuenta; no se envía ninguna medición hasta que hayas elegido de qué entidades guardar historial.",
+        "description": "Pega una clave de API con el permiso Write. ¿Aún no tienes cuenta? Regístrate en {signup_url}. Crea la clave en Tag Historian Explorer, en Claves de API: pulsa Crear clave nueva, ponle un nombre y deja Permiso en Write, que es como se abre el diálogo. Una clave Read no puede enviar nada. La clave se comprueba ahora con tu cuenta; no se envía ninguna medición hasta que hayas elegido de qué entidades guardar historial.",
         "data": {
           "host": "Host",
           "api_key": "Clave de API"

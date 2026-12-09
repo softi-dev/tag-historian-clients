@@ -103,6 +103,8 @@ from .const import (
     DOMAIN,
     FAST_POWER_INTERVAL_SECONDS,
     MAX_IMPORT_DAYS,
+    SIGNUP_LANGUAGES,
+    SIGNUP_URL,
 )
 from .fast_power import FastPowerSum, fast_power_sum
 from .line_protocol import tag_name_for_entity
@@ -173,6 +175,21 @@ def collect_entity_facts(hass: HomeAssistant) -> list[EntityFacts]:
         )
 
     return facts
+
+
+def signup_url(language: str | None) -> str:
+    """The sign-up form the Connect screen offers, in Home Assistant's language where the website has it.
+
+    Home Assistant's language (Settings, System, General) - as words.py says, a
+    dialog's own language is the frontend's and nothing here is told it, so
+    this is the nearest thing there is. "pt-BR" and "pt" both have the
+    website's Portuguese, which is Brazilian; a language the website does not
+    have gets the English page.
+    """
+    code = (language or "").split("-")[0].lower()
+    if code in SIGNUP_LANGUAGES:
+        return SIGNUP_URL.replace("taghistorian.com/", f"taghistorian.com/{code}", 1)
+    return SIGNUP_URL
 
 
 def power_clause(words: Words, power_count: int, asked: bool) -> str:
@@ -526,7 +543,10 @@ class TagHistorianConfigFlow(SelectionStepsMixin, ConfigFlow, domain=DOMAIN):
             }
         )
         return self.async_show_form(
-            step_id="user", data_schema=schema, errors=errors
+            step_id="user",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders={"signup_url": signup_url(self.hass.config.language)},
         )
 
     async def _async_connect(self) -> dict[str, str]:

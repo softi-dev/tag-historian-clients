@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import dataclasses
+import json
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -21,7 +23,7 @@ from custom_components.tag_historian.api import (
     TagHistorianPermissionError,
     TagHistorianUnavailableError,
 )
-from custom_components.tag_historian.config_flow import CONF_SHOW_ALL
+from custom_components.tag_historian.config_flow import CONF_SHOW_ALL, signup_url
 from custom_components.tag_historian.const import (
     CONF_API_KEY,
     CONF_ENTITIES,
@@ -36,9 +38,17 @@ from custom_components.tag_historian.const import (
     DIALOG_TIMEOUT_SECONDS,
     DOMAIN,
     MAX_IMPORT_DAYS,
+    SIGNUP_URL,
 )
 
-from .conftest import STUB_ACCOUNT, STUB_ALLOWANCE, STUB_QUOTA, make_client, words_in
+from .conftest import (
+    STUB_ACCOUNT,
+    STUB_ALLOWANCE,
+    STUB_QUOTA,
+    TRANSLATIONS_DIR,
+    make_client,
+    words_in,
+)
 
 CREDENTIALS = {CONF_HOST: "api.taghistorian.com", CONF_API_KEY: "not-a-real-key"}
 CLIENT_PATH = "custom_components.tag_historian.config_flow.TagHistorianClient"
@@ -1542,3 +1552,89 @@ def test_the_sum_fits_only_inside_the_allowance() -> None:
     assert not FastPowerSum(1, 10, 1, 0).fits
     assert FastPowerSum(10, 10, 1, 1).normal == 86_400
     assert FastPowerSum(10, 10, 1, 1).fast == 120_960
+
+
+# The Connect screen is where somebody who installed the integration from the
+# Marketplace before they had an account finds out they need one. It used to
+# say only "create one in the Tag Historian dashboard", with no way there.
+
+
+async def test_the_connect_screen_offers_the_sign_up_form_marked_as_from_the_integration(
+    hass: HomeAssistant,
+) -> None:
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+
+    assert result["step_id"] == "user"
+    assert result["description_placeholders"] == {"signup_url": SIGNUP_URL}
+    assert SIGNUP_URL == "https://taghistorian.com/?from=hacs#signup"
+
+
+@pytest.mark.parametrize(
+    ("language", "expected"),
+    [
+        ("en", "https://taghistorian.com/?from=hacs#signup"),
+        ("sv", "https://taghistorian.com/sv?from=hacs#signup"),
+        ("de", "https://taghistorian.com/de?from=hacs#signup"),
+        ("es", "https://taghistorian.com/es?from=hacs#signup"),
+        ("fr", "https://taghistorian.com/fr?from=hacs#signup"),
+        # Home Assistant's two Portuguese codes; the website's Portuguese is Brazilian.
+        ("pt-BR", "https://taghistorian.com/pt?from=hacs#signup"),
+        ("pt", "https://taghistorian.com/pt?from=hacs#signup"),
+        # A language the website does not have: its English page.
+        ("nl", "https://taghistorian.com/?from=hacs#signup"),
+        (None, "https://taghistorian.com/?from=hacs#signup"),
+    ],
+)
+def test_the_sign_up_form_is_the_websites_page_in_home_assistants_language(
+    language: str | None, expected: str
+) -> None:
+    assert signup_url(language) == expected
+
+
+async def test_the_connect_screen_follows_the_language_home_assistant_is_set_to(
+    hass: HomeAssistant,
+) -> None:
+    await hass.config.async_update(language="de")
+
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+
+    assert result["description_placeholders"]["signup_url"] == (
+        "https://taghistorian.com/de?from=hacs#signup"
+    )
+
+
+def test_no_translation_carries_a_url_of_its_own() -> None:
+    """hassfest refuses a URL in a translation string; the sign-up link is a placeholder."""
+    url = re.compile(r"(?:https?://|www\.)", re.IGNORECASE)
+    for path in sorted(TRANSLATIONS_DIR.glob("*.json")):
+        text = path.read_text(encoding="utf-8")
+        assert not url.search(text), f"{path.name} has a URL; hand it over as a placeholder"
+        description = json.loads(text)["config"]["step"]["user"]["description"]
+        assert "{signup_url}" in description, f"{path.name}: the Connect screen offers sign-up"
+
+
+
+# The word for "the key" in each language, so the step after the sign-up sentence
+# cannot be read as "create an account".
+_KEY_AFTER_SIGNUP = {
+    "en.json": "Create the key",
+    "sv.json": "Skapa nyckeln",
+    "de.json": "Erstellen Sie den Schlüssel",
+    "es.json": "Crea la clave",
+    "fr.json": "Créez la clé",
+    "pt.json": "Crie a chave",
+    "pt-BR.json": "Crie a chave",
+}
+
+
+def test_the_step_after_sign_up_names_the_key_not_a_pronoun() -> None:
+    paths = sorted(TRANSLATIONS_DIR.glob("*.json"))
+    assert {p.name for p in paths} == set(_KEY_AFTER_SIGNUP)
+    for path in paths:
+        description = json.loads(path.read_text(encoding="utf-8"))["config"]["step"]["user"][
+            "description"
+        ]
+        after = description.split("{signup_url}", 1)[1].lstrip(". ")
+        assert after.startswith(_KEY_AFTER_SIGNUP[path.name]), (
+            f"{path.name}: right after the sign-up sentence, say which thing to create"
+        )

@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Conectar ao Tag Historian",
-        "description": "Cole uma chave de API com o escopo Write. Crie uma no Tag Historian Explorer, em Chaves de API: clique em Criar nova chave, dê um nome a ela e deixe o Escopo em Write, que é como a caixa abre. Uma chave Read não consegue enviar nada. A chave é verificada na sua conta agora; nenhuma leitura é enviada até você escolher de quais entidades guardar histórico.",
+        "description": "Cole uma chave de API com o escopo Write. Ainda não tem conta? Cadastre-se em {signup_url}. Crie a chave no Tag Historian Explorer, em Chaves de API: clique em Criar nova chave, dê um nome a ela e deixe o Escopo em Write, que é como a caixa abre. Uma chave Read não consegue enviar nada. A chave é verificada na sua conta agora; nenhuma leitura é enviada até você escolher de quais entidades guardar histórico.",
         "data": {
           "host": "Host",
           "api_key": "Chave de API"
