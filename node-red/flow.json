@@ -1,0 +1,311 @@
+[
+  {
+    "id": "th0000000000tab1",
+    "type": "tab",
+    "label": "Tag Historian",
+    "disabled": false,
+    "info": "Two ways to send readings from Node-RED to Tag Historian. Use one of them.\n\nRoute A (top): the influxdb out node of node-red-contrib-influxdb, in 2.0 mode.\nOpen the \"Tag Historian\" server node and paste a Write key into Token.\n\nRoute B (below): a core http request node posting InfluxDB line protocol.\nNo extra package. Double-click this tab, open Environment Variables and paste\na Write key into TAGHISTORIAN_API_KEY.\n\nNeither key is stored in the flow: Node-RED keeps both in its credentials file,\nand an export of this flow does not contain them.\n\nGuide: https://taghistorian.com/docs/node-red",
+    "env": [
+      {
+        "name": "TAGHISTORIAN_API_KEY",
+        "type": "cred"
+      }
+    ]
+  },
+  {
+    "id": "th0000000000cmtA",
+    "type": "comment",
+    "z": "th0000000000tab1",
+    "name": "Route A: influxdb out (node-red-contrib-influxdb, 2.0 mode)",
+    "info": "Install node-red-contrib-influxdb from Manage palette first.\nThen open the \"Tag Historian\" server node and paste a Write key into Token.\nOrganisation and Bucket must not be empty, but Tag Historian ignores them:\nthe key decides where the data lands.",
+    "x": 250,
+    "y": 60,
+    "wires": []
+  },
+  {
+    "id": "th0000000000injA",
+    "type": "inject",
+    "z": "th0000000000tab1",
+    "name": "One demo reading",
+    "props": [
+      {
+        "p": "payload"
+      },
+      {
+        "p": "topic",
+        "vt": "str"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "nodered.demo.temperature",
+    "payload": "$round(20 + $random() * 5, 1)",
+    "payloadType": "jsonata",
+    "x": 150,
+    "y": 120,
+    "wires": [
+      [
+        "th0000000000fnA1"
+      ]
+    ]
+  },
+  {
+    "id": "th0000000000fnA1",
+    "type": "function",
+    "z": "th0000000000tab1",
+    "name": "name and value",
+    "func": "// In:  msg.topic = a name, msg.payload = a number or true/false.\n//      That is what s7 in (one variable per message), OpcUa-Client and\n//      mqtt in send, and what the three \"from ...\" nodes on this tab make.\n// Out: what influxdb out reads: msg.measurement and msg.payload.\n//      One name is one tag in Tag Historian, and counts against your plan.\nconst name = String(msg.topic || '')\n    .replace(/[^A-Za-z0-9_.-]/g, '_')   // a tag name is letters, digits, . _ -\n    .replace(/^[^A-Za-z]+/, '');        // and starts with a letter\nconst value = msg.payload;\nconst ok = typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value));\nif (!name || !ok) {\n    node.warn('Skipped: needs a name in msg.topic and a number or true/false in msg.payload');\n    return null;\n}\nreturn { measurement: name, payload: value };",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 390,
+    "y": 120,
+    "wires": [
+      [
+        "th0000000000outA"
+      ]
+    ]
+  },
+  {
+    "id": "th0000000000outA",
+    "type": "influxdb out",
+    "z": "th0000000000tab1",
+    "influxdb": "th0000000000cfg1",
+    "name": "Tag Historian",
+    "measurement": "",
+    "precision": "",
+    "retentionPolicy": "",
+    "database": "database",
+    "precisionV18FluxV20": "ms",
+    "retentionPolicyV18Flux": "",
+    "org": "anything",
+    "bucket": "anything",
+    "x": 620,
+    "y": 120,
+    "wires": []
+  },
+  {
+    "id": "th0000000000catA",
+    "type": "catch",
+    "z": "th0000000000tab1",
+    "name": "A write was refused",
+    "scope": [
+      "th0000000000outA"
+    ],
+    "uncaught": false,
+    "x": 170,
+    "y": 180,
+    "wires": [
+      [
+        "th0000000000dbgA"
+      ]
+    ]
+  },
+  {
+    "id": "th0000000000dbgA",
+    "type": "debug",
+    "z": "th0000000000tab1",
+    "name": "why",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "error.message",
+    "targetType": "msg",
+    "statusVal": "",
+    "statusType": "auto",
+    "x": 390,
+    "y": 180,
+    "wires": []
+  },
+  {
+    "id": "th0000000000cmtB",
+    "type": "comment",
+    "z": "th0000000000tab1",
+    "name": "Route B: http request posting line protocol (no extra package)",
+    "info": "Double-click the tab, open Environment Variables and paste a Write key\ninto TAGHISTORIAN_API_KEY. 204 under the last node means written.",
+    "x": 250,
+    "y": 260,
+    "wires": []
+  },
+  {
+    "id": "th0000000000injB",
+    "type": "inject",
+    "z": "th0000000000tab1",
+    "name": "One demo reading",
+    "props": [
+      {
+        "p": "payload"
+      },
+      {
+        "p": "topic",
+        "vt": "str"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "nodered.demo.temperature",
+    "payload": "$round(20 + $random() * 5, 1)",
+    "payloadType": "jsonata",
+    "x": 150,
+    "y": 320,
+    "wires": [
+      [
+        "th0000000000fnB1"
+      ]
+    ]
+  },
+  {
+    "id": "th0000000000fnB1",
+    "type": "function",
+    "z": "th0000000000tab1",
+    "name": "line protocol",
+    "func": "// In:  msg.topic = a name, msg.payload = a number or true/false\n//      (or an array of such messages in msg.payload, from a join node:\n//      then all of them go in one request).\n// Out: one InfluxDB line protocol line per reading, and the key header.\nconst key = env.get('TAGHISTORIAN_API_KEY');\nif (!key) {\n    node.error('No key: double-click this tab, Environment Variables, TAGHISTORIAN_API_KEY', msg);\n    return null;\n}\nconst readings = Array.isArray(msg.payload) ? msg.payload : [msg];\nconst now = Date.now();\nconst lines = [];\nfor (const reading of readings) {\n    const name = String(reading.topic || '')\n        .replace(/[^A-Za-z0-9_.-]/g, '_')   // a tag name is letters, digits, . _ -\n        .replace(/^[^A-Za-z]+/, '');        // and starts with a letter\n    const value = reading.payload;\n    const ok = typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value));\n    if (!name || !ok) {\n        node.warn('Skipped a reading: needs a name in topic and a number or true/false in payload');\n        continue;\n    }\n    // measurement, one field called value, time in milliseconds\n    lines.push(name + ' value=' + value + ' ' + (reading.time || now));\n}\nif (lines.length === 0) {\n    return null;\n}\nreturn {\n    headers: { 'Authorization': 'Token ' + key, 'Content-Type': 'text/plain; charset=utf-8' },\n    payload: lines.join('\\n'),\n};",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 380,
+    "y": 320,
+    "wires": [
+      [
+        "th0000000000reqB"
+      ]
+    ]
+  },
+  {
+    "id": "th0000000000reqB",
+    "type": "http request",
+    "z": "th0000000000tab1",
+    "name": "POST /api/v2/write",
+    "method": "POST",
+    "ret": "txt",
+    "paytoqs": "ignore",
+    "url": "https://api.taghistorian.com/api/v2/write?precision=ms",
+    "tls": "",
+    "persist": false,
+    "proxy": "",
+    "insecureHTTPParser": false,
+    "authType": "",
+    "senderr": false,
+    "headers": [],
+    "x": 600,
+    "y": 320,
+    "wires": [
+      [
+        "th0000000000dbgB"
+      ]
+    ]
+  },
+  {
+    "id": "th0000000000dbgB",
+    "type": "debug",
+    "z": "th0000000000tab1",
+    "name": "204 = written",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": true,
+    "complete": "payload",
+    "targetType": "msg",
+    "statusVal": "statusCode",
+    "statusType": "msg",
+    "x": 830,
+    "y": 320,
+    "wires": []
+  },
+  {
+    "id": "th0000000000cmtC",
+    "type": "comment",
+    "z": "th0000000000tab1",
+    "name": "From a PLC: wire your own node into one of these",
+    "info": "Each turns what its node sends into msg.topic = name, msg.payload = value.\nThey are wired to Route A. For Route B, move the wire to \"line protocol\".\nThe s7, Modbus and OPC UA nodes themselves are not in this flow, so it\nimports without their packages.",
+    "x": 210,
+    "y": 400,
+    "wires": []
+  },
+  {
+    "id": "th0000000000fnC1",
+    "type": "function",
+    "z": "th0000000000tab1",
+    "name": "from s7 in (All variables)",
+    "func": "// Wire an \"s7 in\" node (node-red-contrib-s7) set to Mode: All variables here.\n// It sends msg.payload = { variableName: value, ... } every cycle.\n// Out: one message per variable, named <prefix>.<variableName>.\n// (In the modes that send one variable per message, s7 in already gives\n//  msg.topic and msg.payload: wire it straight to \"name and value\".)\nconst prefix = 'plc1';\nconst out = [];\nfor (const [name, value] of Object.entries(msg.payload || {})) {\n    if (typeof value === 'number' || typeof value === 'boolean') {\n        out.push({ topic: prefix + '.' + name, payload: value });\n    }\n}\nreturn [out];",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 190,
+    "y": 460,
+    "wires": [
+      [
+        "th0000000000fnA1"
+      ]
+    ]
+  },
+  {
+    "id": "th0000000000fnC2",
+    "type": "function",
+    "z": "th0000000000tab1",
+    "name": "from Modbus-Read",
+    "func": "// Wire the first output of a \"Modbus-Read\" node (node-red-contrib-modbus) here.\n// It sends msg.payload = the values it read, in address order.\n// Out: one message per name below. Change the names and scales to your registers.\nconst registers = [\n    { name: 'line1.temperature', scale: 0.1 },   // first register read\n    { name: 'line1.pressure', scale: 0.01 },     // second register read\n];\nconst values = Array.isArray(msg.payload) ? msg.payload : [];\nconst out = [];\nregisters.forEach((register, i) => {\n    if (typeof values[i] === 'number') {\n        out.push({ topic: register.name, payload: values[i] * register.scale });\n    } else if (typeof values[i] === 'boolean') {\n        out.push({ topic: register.name, payload: values[i] });   // coils and inputs\n    }\n});\nreturn [out];",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 160,
+    "y": 520,
+    "wires": [
+      [
+        "th0000000000fnA1"
+      ]
+    ]
+  },
+  {
+    "id": "th0000000000fnC3",
+    "type": "function",
+    "z": "th0000000000tab1",
+    "name": "from OpcUa-Client",
+    "func": "// Wire an \"OpcUa-Client\" node (node-red-contrib-opcua), action READ or\n// SUBSCRIBE, here. It sends msg.topic = the node id and msg.payload = the value.\n// Out: the same reading under the name you give the node id below.\nconst names = {\n    'ns=3;s=Line1.Temperature': 'line1.temperature',\n    'ns=3;s=Line1.Running': 'line1.running',\n};\nconst nodeId = String(msg.topic || '').split(';datatype=')[0];\nconst name = names[nodeId];\nif (!name) {\n    return null;   // a node id with no name here is not sent\n}\nreturn { topic: name, payload: msg.payload };",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 160,
+    "y": 580,
+    "wires": [
+      [
+        "th0000000000fnA1"
+      ]
+    ]
+  },
+  {
+    "id": "th0000000000cfg1",
+    "type": "influxdb",
+    "hostname": "127.0.0.1",
+    "port": "8086",
+    "protocol": "http",
+    "database": "database",
+    "name": "Tag Historian",
+    "usetls": false,
+    "tls": "",
+    "influxdbVersion": "2.0",
+    "url": "https://api.taghistorian.com",
+    "timeout": "10",
+    "rejectUnauthorized": true
+  }
+]
