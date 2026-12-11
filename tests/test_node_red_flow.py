@@ -23,6 +23,7 @@ from pathlib import Path
 NODE_RED = Path(__file__).resolve().parent.parent / "node-red"
 FLOW = NODE_RED / "flow.json"
 README = NODE_RED / "README.md"
+ROOT_README = NODE_RED.parent / "README.md"
 
 API = "https://api.taghistorian.com"
 
@@ -136,13 +137,50 @@ def test_nothing_is_sent_until_somebody_presses_a_button():
 
 
 def test_both_routes_name_a_tag_the_way_tag_historian_stores_it():
-    # Letters, digits, . _ - and a letter first: the API's own rule, so the
-    # name a reader sees in Node-RED is the tag they find in Tag Historian.
+    # Letters, digits, . _ - and a letter first. Anything else becomes "_",
+    # and a name that starts with something else gets a "t" in front: what the
+    # API's own SanitizeTagName does, so the name a reader sees in Node-RED is
+    # the tag they find in Tag Historian. (Stripping the leading characters,
+    # as this flow once did, made "1temp" the tag "temp" here and "t1temp"
+    # everywhere else.)
     for name in ("name and value", "line protocol"):
         code = function_named(name)["func"]
         assert ".replace(/[^A-Za-z0-9_.-]/g, '_')" in code, name
-        assert ".replace(/^[^A-Za-z]+/, '')" in code, name
+        assert "if (name && !/^[A-Za-z]/.test(name)) {" in code, name
+        assert "name = 't' + name;" in code, name
+        assert ".replace(/^[^A-Za-z]+/, '')" not in code, name
         assert "Number.isFinite(value)" in code, name
+
+
+def test_a_reading_a_join_node_has_held_keeps_the_time_it_was_taken():
+    # A join node in front of "line protocol" holds readings and sends them
+    # together. Stamped when the request is made, sixty readings of one
+    # variable collected over a minute would all carry the same millisecond.
+    stamp = function_named("time of reading")
+    assert "msg.time = Date.now();" in stamp["func"]
+    assert stamp["wires"] == [[function_named("line protocol")["id"]]]
+
+    code = function_named("line protocol")["func"]
+    assert "Number.isFinite(reading.time)" in code
+    assert "' value=' + value + ' ' + taken" in code
+    assert "reading.time || now" not in code
+
+    readme = " ".join(README.read_text(encoding="utf-8").split())
+    join = readme[readme.index("many readings can go in one request") :]
+    assert "*time of reading*" in join[:200]
+    assert "`msg.time`" in join[:900]
+
+
+def test_the_root_readme_lists_the_flow_as_a_bullet_of_its_own():
+    # The collector's "Source not included" paragraph belongs to the collector:
+    # the flow's source is the flow.
+    readme = ROOT_README.read_text(encoding="utf-8")
+    bullets = re.split(r"(?m)^- \*\*\[`", readme[readme.index("- **[`grafana/`]") :])
+    by_name = {bullet.split("`", 1)[0]: bullet.split("\n\n", 1)[0] for bullet in bullets if bullet}
+    assert "Source not included" in by_name["collector/"]
+    assert "Source not included" not in by_name["node-red/"]
+    assert "flow.json" in by_name["node-red/"]
+    assert "Node-RED flow are files to import" in " ".join(readme.split())
 
 
 def test_the_plc_helpers_are_wired_to_route_a():
@@ -161,6 +199,7 @@ def test_the_readme_names_what_the_reader_will_find_in_the_flow():
         "from Modbus-Read",
         "from OpcUa-Client",
         "A write was refused",
+        "time of reading",
         "TAGHISTORIAN_API_KEY",
         "nodered.demo.temperature",
     ):

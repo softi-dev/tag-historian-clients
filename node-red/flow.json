@@ -56,7 +56,7 @@
     "type": "function",
     "z": "th0000000000tab1",
     "name": "name and value",
-    "func": "// In:  msg.topic = a name, msg.payload = a number or true/false.\n//      That is what s7 in (one variable per message), OpcUa-Client and\n//      mqtt in send, and what the three \"from ...\" nodes on this tab make.\n// Out: what influxdb out reads: msg.measurement and msg.payload.\n//      One name is one tag in Tag Historian, and counts against your plan.\nconst name = String(msg.topic || '')\n    .replace(/[^A-Za-z0-9_.-]/g, '_')   // a tag name is letters, digits, . _ -\n    .replace(/^[^A-Za-z]+/, '');        // and starts with a letter\nconst value = msg.payload;\nconst ok = typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value));\nif (!name || !ok) {\n    node.warn('Skipped: needs a name in msg.topic and a number or true/false in msg.payload');\n    return null;\n}\nreturn { measurement: name, payload: value };",
+    "func": "// In:  msg.topic = a name, msg.payload = a number or true/false.\n//      That is what s7 in (one variable per message), OpcUa-Client and\n//      mqtt in send, and what the three \"from ...\" nodes on this tab make.\n// Out: what influxdb out reads: msg.measurement and msg.payload.\n//      One name is one tag in Tag Historian, and counts against your plan.\nlet name = String(msg.topic || '')\n    .replace(/[^A-Za-z0-9_.-]/g, '_');  // a tag name is letters, digits, . _ -\nif (name && !/^[A-Za-z]/.test(name)) {\n    name = 't' + name;                  // and starts with a letter\n}\nconst value = msg.payload;\nconst ok = typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value));\nif (!name || !ok) {\n    node.warn('Skipped: needs a name in msg.topic and a number or true/false in msg.payload');\n    return null;\n}\nreturn { measurement: name, payload: value };",
     "outputs": 1,
     "timeout": 0,
     "noerr": 0,
@@ -128,7 +128,7 @@
     "type": "comment",
     "z": "th0000000000tab1",
     "name": "Route B: http request posting line protocol (no extra package)",
-    "info": "Double-click the tab, open Environment Variables and paste a Write key\ninto TAGHISTORIAN_API_KEY. 204 under the last node means written.",
+    "info": "Double-click the tab, open Environment Variables and paste a Write key\ninto TAGHISTORIAN_API_KEY. 204 under the last node means written.\nWith a join node, for many readings in one request: wire your node to\n\"time of reading\" and put the join between it and \"line protocol\", so each\nreading keeps the time it was taken.",
     "x": 250,
     "y": 260,
     "wires": []
@@ -167,7 +167,27 @@
     "type": "function",
     "z": "th0000000000tab1",
     "name": "line protocol",
-    "func": "// In:  msg.topic = a name, msg.payload = a number or true/false\n//      (or an array of such messages in msg.payload, from a join node:\n//      then all of them go in one request).\n// Out: one InfluxDB line protocol line per reading, and the key header.\nconst key = env.get('TAGHISTORIAN_API_KEY');\nif (!key) {\n    node.error('No key: double-click this tab, Environment Variables, TAGHISTORIAN_API_KEY', msg);\n    return null;\n}\nconst readings = Array.isArray(msg.payload) ? msg.payload : [msg];\nconst now = Date.now();\nconst lines = [];\nfor (const reading of readings) {\n    const name = String(reading.topic || '')\n        .replace(/[^A-Za-z0-9_.-]/g, '_')   // a tag name is letters, digits, . _ -\n        .replace(/^[^A-Za-z]+/, '');        // and starts with a letter\n    const value = reading.payload;\n    const ok = typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value));\n    if (!name || !ok) {\n        node.warn('Skipped a reading: needs a name in topic and a number or true/false in payload');\n        continue;\n    }\n    // measurement, one field called value, time in milliseconds\n    lines.push(name + ' value=' + value + ' ' + (reading.time || now));\n}\nif (lines.length === 0) {\n    return null;\n}\nreturn {\n    headers: { 'Authorization': 'Token ' + key, 'Content-Type': 'text/plain; charset=utf-8' },\n    payload: lines.join('\\n'),\n};",
+    "func": "// In:  msg.topic = a name, msg.payload = a number or true/false\n//      (or an array of such messages in msg.payload, from a join node:\n//      then all of them go in one request).\n//      msg.time, when there is one, is when the reading was taken, in\n//      milliseconds: \"time of reading\" sets it. A reading without it gets\n//      the time of the request, which is right for a reading sent at once\n//      and wrong for readings a join node has held.\n// Out: one InfluxDB line protocol line per reading, and the key header.\nconst key = env.get('TAGHISTORIAN_API_KEY');\nif (!key) {\n    node.error('No key: double-click this tab, Environment Variables, TAGHISTORIAN_API_KEY', msg);\n    return null;\n}\nconst readings = Array.isArray(msg.payload) ? msg.payload : [msg];\nconst now = Date.now();\nconst lines = [];\nfor (const reading of readings) {\n    let name = String(reading.topic || '')\n        .replace(/[^A-Za-z0-9_.-]/g, '_');  // a tag name is letters, digits, . _ -\n    if (name && !/^[A-Za-z]/.test(name)) {\n        name = 't' + name;                  // and starts with a letter\n    }\n    const value = reading.payload;\n    const ok = typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value));\n    if (!name || !ok) {\n        node.warn('Skipped a reading: needs a name in topic and a number or true/false in payload');\n        continue;\n    }\n    const taken = Number.isFinite(reading.time) && reading.time > 0 ? Math.round(reading.time) : now;\n    // measurement, one field called value, time in milliseconds\n    lines.push(name + ' value=' + value + ' ' + taken);\n}\nif (lines.length === 0) {\n    return null;\n}\nreturn {\n    headers: { 'Authorization': 'Token ' + key, 'Content-Type': 'text/plain; charset=utf-8' },\n    payload: lines.join('\\n'),\n};",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 600,
+    "y": 320,
+    "wires": [
+      [
+        "th0000000000reqB"
+      ]
+    ]
+  },
+  {
+    "id": "th0000000000fnB0",
+    "type": "function",
+    "z": "th0000000000tab1",
+    "name": "time of reading",
+    "func": "// For Route B with a join node. Wire your node here, and put the join\n// between this node and \"line protocol\":\n//     your node -> time of reading -> join -> line protocol\n// It notes when the reading was taken, in milliseconds. Without it, every\n// reading a join node has held would get the time the request is sent.\nmsg.time = Date.now();\nreturn msg;",
     "outputs": 1,
     "timeout": 0,
     "noerr": 0,
@@ -175,10 +195,10 @@
     "finalize": "",
     "libs": [],
     "x": 380,
-    "y": 320,
+    "y": 380,
     "wires": [
       [
-        "th0000000000reqB"
+        "th0000000000fnB1"
       ]
     ]
   },
@@ -198,7 +218,7 @@
     "authType": "",
     "senderr": false,
     "headers": [],
-    "x": 600,
+    "x": 820,
     "y": 320,
     "wires": [
       [
@@ -219,7 +239,7 @@
     "targetType": "msg",
     "statusVal": "statusCode",
     "statusType": "msg",
-    "x": 830,
+    "x": 1050,
     "y": 320,
     "wires": []
   },
@@ -230,7 +250,7 @@
     "name": "From a PLC: wire your own node into one of these",
     "info": "Each turns what its node sends into msg.topic = name, msg.payload = value.\nThey are wired to Route A. For Route B, move the wire to \"line protocol\".\nThe s7, Modbus and OPC UA nodes themselves are not in this flow, so it\nimports without their packages.",
     "x": 210,
-    "y": 400,
+    "y": 460,
     "wires": []
   },
   {
@@ -246,7 +266,7 @@
     "finalize": "",
     "libs": [],
     "x": 190,
-    "y": 460,
+    "y": 520,
     "wires": [
       [
         "th0000000000fnA1"
@@ -266,7 +286,7 @@
     "finalize": "",
     "libs": [],
     "x": 160,
-    "y": 520,
+    "y": 580,
     "wires": [
       [
         "th0000000000fnA1"
@@ -286,7 +306,7 @@
     "finalize": "",
     "libs": [],
     "x": 160,
-    "y": 580,
+    "y": 640,
     "wires": [
       [
         "th0000000000fnA1"

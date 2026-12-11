@@ -723,20 +723,20 @@ themselves in place. CI runs Ubuntu, where neither is used.
   you run next to your MQTT broker, OPC UA server, Sparkplug B namespace or
   Modbus TCP devices. It connects outward only and buffers to disk when the
   uplink drops.
+  **Source not included** — the collector is part of the proprietary
+  product, built in its private repository and published under this one so
+  that its image, documentation and issue tracker are somewhere public. What
+  lives here is its README.
 - **[`node-red/`](node-red/)** — `flow.json`, a Node-RED flow to import: readings
   to Tag Historian through the `influxdb out` node of node-red-contrib-influxdb
   or through a plain `http request` node, with small function nodes for what
   the S7, Modbus and OPC UA nodes send. It contains no key; its README says
   where yours goes.
-  **Source not included** — the collector is part of the proprietary
-  product, built in its private repository and published under this one so
-  that its image, documentation and issue tracker are somewhere public. What
-  lives here is its README.
 
 The three Python packages each have their own README, test suite and Python
-floor, the collector has its README and nothing to build, the dashboard is a
-file to import, and everything ships on its own cadence — they only meet in
-this repository.
+floor, the collector has its README and nothing to build, the dashboard and the
+Node-RED flow are files to import, and everything ships on its own cadence —
+they only meet in this repository.
 
 ## License
 

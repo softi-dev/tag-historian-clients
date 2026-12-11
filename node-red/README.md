@@ -45,7 +45,10 @@ that has not changed is not stored a second time within the hour.
 Both routes take a message with a name in `msg.topic` and a number or
 `true`/`false` in `msg.payload`. One name is one tag in Tag Historian, and
 counts against your plan's tags. A name is letters, digits, `.`, `_` and `-`,
-and starts with a letter; the flow replaces anything else with `_`.
+and starts with a letter. The flow replaces anything else with `_` and puts a
+`t` in front of a name that starts with something else, which is what Tag
+Historian itself does with a name: `Motor 1 Speed` is the tag `Motor_1_Speed`,
+`1temp` is `t1temp`.
 
 | Your node | What it sends | Wire it to |
 |---|---|---|
@@ -66,9 +69,18 @@ Every reading sent counts toward your plan's daily readings, so read a PLC no
 faster than you need the history: one variable every second is 86,400 readings
 a day. `s7 in` has a *diff* option that sends a variable only when it changes.
 
-On Route B, many readings can go in one request: put a `join` node (Mode
-manual, combine each *complete message*, to create *an Array*) in front of
-*line protocol*. One request carries at most 5,000 readings.
+On Route B, many readings can go in one request: wire your node to *time of
+reading* and put a `join` node (Mode manual, combine each *complete message*,
+to create *an Array*) between it and *line protocol*. One request carries at
+most 5,000 readings.
+
+*time of reading* is what keeps each reading's own time while the `join` node
+holds it: it sets `msg.time` to the moment the reading passed, in milliseconds,
+and *line protocol* writes that time. A reading without `msg.time` gets the
+time the request is sent - right for a reading sent at once, wrong for sixty
+readings of one variable collected over a minute, which would all land on the
+same instant. If your node knows better when the value was read, set
+`msg.time` yourself, in milliseconds since 1970.
 
 ## When a write is refused
 
@@ -87,9 +99,13 @@ The whole table is at
 
 ## What it was run against
 
-Both routes, the three *from ...* nodes and the `join` batch were run in
-Node-RED 5.0.10 with node-red-contrib-influxdb 0.7.0 against a Tag Historian
-API on the same machine, and the values read back (2026-12-11). The S7, Modbus
+Both routes, the three *from ...* nodes and a `join` batch of readings taken
+at one moment were run in Node-RED 5.0.10 with node-red-contrib-influxdb 0.7.0
+against a Tag Historian API on the same machine, and the values read back
+(2026-12-11). *time of reading* and the `t` in front of a name were added
+after that run: their code was run on its own in Node.js, with readings held
+as a `join` node holds them, and the lines it writes were sent to the API by
+the product's test suite, not from Node-RED. The S7, Modbus
 and OPC UA nodes themselves were not run - no PLC was at hand; what they send
 was played to the function nodes from inject nodes, in the shapes their
 documentation and source give.
