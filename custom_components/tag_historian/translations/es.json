@@ -257,7 +257,8 @@
         },
         "abort": {
           "carry_unavailable": "Tag Historian no ha podido hacer esto ahora mismo, así que no se ha cambiado nada: no se pudo contactar con él o no aceptó la petición. Si Home Assistant además ha vuelto a pedir la clave de esta integración, es que la clave fue rechazada: dale primero una nueva. Inténtalo de nuevo desde esta tarjeta más tarde.",
-          "carry_refused": "Tag Historian se negó, y no se ha cambiado nada. Respondió:\n\n{message}"
+          "carry_refused": "Tag Historian se negó, y no se ha cambiado nada. Respondió:\n\n{message}",
+          "no_longer_applies": "Esto ya no es así, de modo que no se ha cambiado nada y esta tarjeta se ha quitado. O bien {old} vuelve a informar o ya no se envía desde aquí, o bien {new} ha desaparecido, ha dejado de informar o ya no es la única entidad que puede haberla sustituido. Si las dos vuelven a encajar, la tarjeta vuelve."
         }
       }
     }

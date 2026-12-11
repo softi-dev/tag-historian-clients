@@ -257,7 +257,8 @@
         },
         "abort": {
           "carry_unavailable": "Tag Historian n’a pas pu le faire pour l’instant, rien n’a donc été modifié : il n’a pas pu être joint ou n’a pas pris la demande. Si Home Assistant a aussi redemandé la clé de cette intégration, c’est que la clé a été refusée : donnez-lui-en d’abord une nouvelle. Réessayez plus tard depuis cette carte.",
-          "carry_refused": "Tag Historian a refusé, et rien n’a été modifié. Il a répondu :\n\n{message}"
+          "carry_refused": "Tag Historian a refusé, et rien n’a été modifié. Il a répondu :\n\n{message}",
+          "no_longer_applies": "Ce n’est plus le cas, rien n’a donc été modifié et cette carte a été retirée. Soit {old} transmet de nouveau ou n’est plus envoyée d’ici, soit {new} a disparu, ne transmet plus rien ou n’est plus la seule entité qui a pu la remplacer. Si les deux correspondent de nouveau, la carte revient."
         }
       }
     }

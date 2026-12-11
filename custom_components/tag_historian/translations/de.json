@@ -257,7 +257,8 @@
         },
         "abort": {
           "carry_unavailable": "Tag Historian konnte das gerade nicht tun, deshalb wurde nichts geändert – es war nicht erreichbar oder hat die Anfrage nicht angenommen. Falls Home Assistant außerdem erneut nach dem Schlüssel dieser Integration gefragt hat, wurde der Schlüssel abgelehnt – geben Sie ihr zuerst einen neuen. Versuchen Sie es später von dieser Karte aus erneut.",
-          "carry_refused": "Tag Historian hat abgelehnt, und nichts wurde geändert. Es hat geantwortet:\n\n{message}"
+          "carry_refused": "Tag Historian hat abgelehnt, und nichts wurde geändert. Es hat geantwortet:\n\n{message}",
+          "no_longer_applies": "Das trifft nicht mehr zu, deshalb wurde nichts geändert und diese Karte wurde entfernt. Entweder meldet {old} wieder oder wird von hier nicht mehr gesendet, oder {new} ist verschwunden, meldet nichts mehr oder ist nicht mehr die einzige Entität, die sie ersetzt haben könnte. Passen die beiden wieder zusammen, kommt die Karte zurück."
         }
       }
     }

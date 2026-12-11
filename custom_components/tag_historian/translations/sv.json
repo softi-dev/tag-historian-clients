@@ -257,7 +257,8 @@
         },
         "abort": {
           "carry_unavailable": "Tag Historian kunde inte göra det här just nu, så ingenting ändrades – det gick inte att nå eller tog inte emot begäran. Om Home Assistant dessutom har bett om integrationens nyckel igen var det nyckeln som nekades – ge den en ny först. Försök igen från det här kortet senare.",
-          "carry_refused": "Tag Historian nekade, och ingenting ändrades. Det sa:\n\n{message}"
+          "carry_refused": "Tag Historian nekade, och ingenting ändrades. Det sa:\n\n{message}",
+          "no_longer_applies": "Det här gäller inte längre, så ingenting ändrades och kortet har tagits bort. Antingen rapporterar {old} igen eller skickas inte längre härifrån, eller så är {new} borta, har slutat rapportera eller är inte längre den enda entitet som kan ha ersatt den. Passar de två ihop igen kommer kortet tillbaka."
         }
       }
     }

@@ -341,6 +341,27 @@ async def test_another_kind_another_place_or_nothing_reported_is_no_successor(
     assert cards(hass) == []
 
 
+async def test_an_entity_without_a_device_class_is_never_offered(
+    hass: HomeAssistant, loaded, freezer
+) -> None:
+    """Two entities with no device class have nothing in common to be matched on; the README says so."""
+    entry, _old, _new = await replaced(hass, loaded, freezer, device_class=None)
+    old = register(hass, "old_helper", device_class=None)
+    hass.config_entries.async_update_entry(entry, options={**entry.options, CONF_ENTITIES: [old]})
+    await hass.async_block_till_done()
+    await watch(hass, entry).async_scan()
+    remove(hass, old)
+    freezer.tick(timedelta(hours=1))
+    register(hass, "new_helper", device_class=None)
+
+    assert await watch(hass, entry).async_scan() == []
+    assert cards(hass) == []
+    readme = (TRANSLATIONS_DIR.parents[2] / "README.md").read_text(encoding="utf-8")
+    section = " ".join(readme.split("## When you replace a device")[1].split("\n## ")[0].split())
+    assert "an entity that has none is never offered" in section
+    assert "for an entity without a device class" in section
+
+
 async def test_a_device_of_the_same_name_is_a_successor_in_any_area(
     hass: HomeAssistant, loaded, freezer
 ) -> None:
@@ -623,6 +644,130 @@ async def test_a_request_that_fails_changes_nothing_and_the_card_stays(
     assert card(hass, entry, old, new) is not None
 
 
+async def stale(hass: HomeAssistant, flow: EntityReplacedRepairFlow, step: str) -> None:
+    """The card is answered when its pair is no longer one: refused, said so, and removed."""
+    result = await getattr(flow, step)()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "no_longer_applies"
+    words = ENGLISH["issues"][ISSUE_ENTITY_REPLACED]["fix_flow"]["abort"]["no_longer_applies"]
+    assert "nothing was changed" in words
+    said = words.format(**result["description_placeholders"])
+    assert flow._old in said and flow._new in said
+
+
+@pytest.mark.parametrize("step", ["async_step_init", "async_step_keep_years"])
+async def test_yes_is_refused_when_the_old_entity_reports_again_before_the_next_scan(
+    hass: HomeAssistant, client, loaded, freezer, step
+) -> None:
+    """The card is up to a quarter of an hour behind: the answer looks again, not the card."""
+    old = register(hass, "old_meter")
+    entry = await loaded(make_entry(hass, [old]))
+    hass.states.async_set(old, STATE_UNAVAILABLE)
+    await watch(hass, entry).async_scan()
+    new = register(hass, "new_meter")
+    freezer.tick(timedelta(hours=REPLACEMENT_UNAVAILABLE_HOURS + 1))
+    await watch(hass, entry).async_scan()
+    flow = await fix_flow(hass, card(hass, entry, old, new))
+
+    hass.states.async_set(old, "100.5")  # back, and no scan since
+    await stale(hass, flow, step)
+
+    client.async_rename_tag.assert_not_awaited()
+    client.async_merge_tags.assert_not_awaited()
+    assert entry.options[CONF_ENTITIES] == [old], "a working entity is never dropped"
+    assert card(hass, entry, old, new) is None
+
+
+async def test_an_ignored_card_opened_months_later_does_nothing_to_a_living_entity(
+    hass: HomeAssistant, client, loaded, freezer
+) -> None:
+    """An ignored card is kept for as long as it is ignored; what it says may be long untrue."""
+    old = register(hass, "old_meter")
+    entry = await loaded(make_entry(hass, [old]))
+    hass.states.async_set(old, STATE_UNAVAILABLE)
+    await watch(hass, entry).async_scan()
+    new = register(hass, "new_meter")
+    freezer.tick(timedelta(hours=REPLACEMENT_UNAVAILABLE_HOURS + 1))
+    await watch(hass, entry).async_scan()
+    ir.async_ignore_issue(hass, DOMAIN, replaced_issue_id(entry, old, new), True)
+
+    hass.states.async_set(old, "100.5")
+    for _ in range(5):
+        freezer.tick(timedelta(days=30))
+        assert await watch(hass, entry).async_scan() == []
+    issue = card(hass, entry, old, new)
+    assert issue is not None and issue.dismissed_version is not None
+
+    flow = await fix_flow(hass, issue)
+    await stale(hass, flow, "async_step_init")
+    flow = await fix_flow(hass, issue)
+    await stale(hass, flow, "async_step_keep_years")
+
+    client.async_rename_tag.assert_not_awaited()
+    client.async_merge_tags.assert_not_awaited()
+    assert entry.options[CONF_ENTITIES] == [old]
+    assert card(hass, entry, old, new) is None
+
+
+@pytest.mark.parametrize("gone", ["removed", "silent"])
+async def test_yes_is_refused_when_the_new_entity_is_no_longer_there(
+    hass: HomeAssistant, client, loaded, freezer, gone
+) -> None:
+    entry, old, new = await replaced(hass, loaded, freezer)
+    await watch(hass, entry).async_scan()
+    flow = await fix_flow(hass, card(hass, entry, old, new))
+
+    if gone == "removed":
+        remove(hass, new)
+    else:
+        hass.states.async_set(new, STATE_UNAVAILABLE)
+    await stale(hass, flow, "async_step_keep_years")
+
+    client.async_rename_tag.assert_not_awaited()
+    client.async_merge_tags.assert_not_awaited()
+    assert entry.options[CONF_ENTITIES] == [old], "no entity that is not there is selected"
+    assert card(hass, entry, old, new) is None
+
+
+async def test_a_second_possible_successor_since_the_card_was_raised_is_not_guessed_past(
+    hass: HomeAssistant, client, loaded, freezer
+) -> None:
+    entry, old, new = await replaced(hass, loaded, freezer)
+    await watch(hass, entry).async_scan()
+    flow = await fix_flow(hass, card(hass, entry, old, new))
+
+    register(hass, "another_new_meter")
+    await stale(hass, flow, "async_step_keep_years")
+
+    client.async_rename_tag.assert_not_awaited()
+    assert entry.options[CONF_ENTITIES] == [old]
+
+
+async def test_an_ignored_card_goes_when_its_old_entity_is_no_longer_sent(
+    hass: HomeAssistant, loaded, freezer
+) -> None:
+    """Deselected: the pair can never be offered again, so there is no dismissal to keep."""
+    entry, old, new = await replaced(hass, loaded, freezer)
+    other = register(hass, "other", device_class="temperature", unit="°C", state_class="measurement")
+    await watch(hass, entry).async_scan()
+    ir.async_ignore_issue(hass, DOMAIN, replaced_issue_id(entry, old, new), True)
+    await watch(hass, entry).async_scan()
+    assert card(hass, entry, old, new) is not None
+
+    hass.config_entries.async_update_entry(entry, options={**entry.options, CONF_ENTITIES: [other]})
+    await hass.async_block_till_done()
+    await watch(hass, entry).async_scan()
+    assert card(hass, entry, old, new) is None
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_every_language_says_when_a_card_no_longer_applies(language: str) -> None:
+    strings = json.loads((TRANSLATIONS_DIR / f"{language}.json").read_text(encoding="utf-8"))
+    words = strings["issues"][ISSUE_ENTITY_REPLACED]["fix_flow"]["abort"]["no_longer_applies"]
+    assert "{old}" in words and "{new}" in words
+
+
 async def test_a_card_answered_after_its_entry_is_unloaded_still_works(
     hass: HomeAssistant, client, loaded, freezer
 ) -> None:
@@ -752,9 +897,19 @@ def test_every_language_names_the_field_as_explorer_shows_it_and_links_nothing(l
 def test_the_readme_gives_the_waits_the_code_gives() -> None:
     """ "six hours" and "a day" are sentences in the README; the numbers are const.py's."""
     readme = (TRANSLATIONS_DIR.parents[2] / "README.md").read_text(encoding="utf-8")
-    section = readme.split("## When you replace a device")[1].split("\n## ")[0]
+    # However the lines are wrapped.
+    section = " ".join(readme.split("## When you replace a device")[1].split("\n## ")[0].split())
 
     assert REPLACEMENT_UNAVAILABLE_HOURS == 6 and "unavailable for six hours" in section
     assert REPLACEMENT_MAX_OVERLAP_HOURS == 24 and "for more than a day" in section
     assert ENGLISH["issues"][ISSUE_ENTITY_REPLACED]["fix_flow"]["step"]["replaced_choice"]["title"] in section
     assert REPLACE_DEVICE_URL in section
+
+
+def test_the_undo_is_in_explorer_in_every_language() -> None:
+    """One product surface, one name: the card, like the README, says Tag Historian Explorer."""
+    for language in LANGUAGES:
+        strings = json.loads((TRANSLATIONS_DIR / f"{language}.json").read_text(encoding="utf-8"))
+        step = strings["issues"][ISSUE_ENTITY_REPLACED]["fix_flow"]["step"]["replaced_choice"]
+        assert "Tag Historian Explorer" in step["description"], language
+        assert "dashboard." not in step["description"], language

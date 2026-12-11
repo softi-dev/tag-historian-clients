@@ -39,7 +39,16 @@ card is answered:
   the dismissal and the next scan would raise it anew.
 
 A card whose pair is no longer one - the old entity reports again - is
-removed, unless it was dismissed.
+removed, unless it was dismissed. A dismissed card is removed only when its old
+entity is no longer sent at all: that pair cannot be offered again, so there is
+no dismissal left to keep.
+
+THE CARD IS NOT WHAT IS ACTED ON. A card is up to one scan behind, and a
+dismissed one may be months behind and can still be opened. So opening the
+card, and "Yes" itself, look again (ReplacementWatch.async_is_pair): the old
+entity must still be sent and gone, the new one still there and reporting, and
+still its one successor. If not, nothing is asked of Tag Historian, nothing is
+changed, the dialog says so, and the card is removed.
 
 WHAT IS NOT DONE. Nothing is changed in Home Assistant: its statistics stay
 tied to the entity ids they were recorded under, and its Energy dashboard is
@@ -322,6 +331,14 @@ class ReplacementWatch:
         self._data["gone_since"].pop(old, None)
         await self._store.async_save(self._data)
 
+    async def async_is_pair(self, old: str, new: str) -> bool:
+        """Whether ``old`` is gone and ``new`` its one successor right now, not when a card said so."""
+        before = repr(self._data)
+        pairs = self._pairs(dt_util.utcnow())
+        if repr(self._data) != before:
+            await self._store.async_save(self._data)
+        return any((gone, successor) == (old, new) for gone, successor, _meter in pairs)
+
     async def async_scan(self) -> list[tuple[str, str]]:
         """Note who is gone, raise a card for every pair, remove the cards that are stale.
 
@@ -343,13 +360,19 @@ class ReplacementWatch:
 
         registry = ir.async_get(self.hass)
         prefix = _issue_prefix(self._entry)
+        selected = self._entry.options.get(CONF_ENTITIES, [])
         for (domain, issue_id), issue in list(registry.issues.items()):
             if (
                 domain == DOMAIN
                 and issue_id.startswith(prefix)
                 and issue_id not in current
-                # A dismissed card stays, or the dismissal goes with it.
-                and issue.dismissed_version is None
+                # A dismissed card stays, or the dismissal goes with it -
+                # unless its old entity is no longer sent, when there is
+                # nothing left that could be asked again.
+                and (
+                    issue.dismissed_version is None
+                    or (issue.data or {}).get("old") not in selected
+                )
             ):
                 ir.async_delete_issue(self.hass, DOMAIN, issue_id)
         return [(old, new) for old, new, _meter in pairs]
@@ -509,7 +532,30 @@ class EntityReplacedRepairFlow(RepairsFlow):
         self._new = new
         self._meter = meter
 
+    async def _async_no_longer_applies(self) -> FlowResult | None:
+        """None while the pair is still one; otherwise the card removed and the dialog saying so.
+
+        The card says what was true when it was raised. The old entity may
+        have come back since (a scan is a quarter of an hour apart, and a
+        dismissed card is kept for as long as it is dismissed), or the new
+        one may be gone: to carry the history then would rename a living tag
+        and stop sending a working entity.
+        """
+        if self.hass.config_entries.async_get_entry(self._entry.entry_id) is not None and await (
+            await _async_watch(self.hass, self._entry)
+        ).async_is_pair(self._old, self._new):
+            return None
+        ir.async_delete_issue(
+            self.hass, DOMAIN, replaced_issue_id(self._entry, self._old, self._new)
+        )
+        return self.async_abort(
+            reason="no_longer_applies",
+            description_placeholders={"old": self._old, "new": self._new},
+        )
+
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> FlowResult:
+        if (stale := await self._async_no_longer_applies()) is not None:
+            return stale
         return self.async_show_menu(
             step_id="replaced_choice",
             menu_options=["keep_years", "not_replaced"],
@@ -519,12 +565,11 @@ class EntityReplacedRepairFlow(RepairsFlow):
         )
 
     async def async_step_keep_years(self, user_input: dict[str, Any] | None = None) -> FlowResult:
-        selected = list(self._entry.options.get(CONF_ENTITIES, []))
-        if self._old not in selected:
-            # Deselected, or answered from another window, since the card was
-            # raised: there is no history being sent under the old name to
-            # speak for, and nothing to do.
-            return self.async_create_entry(data={})
+        # Again, and not only when the dialog opened: it may have stood open.
+        # This also covers an old entity deselected, or a card answered from
+        # another window, since.
+        if (stale := await self._async_no_longer_applies()) is not None:
+            return stale
 
         # The tag the old entity's readings went to: its own, or - for one
         # renamed in Home Assistant whose tag has not been yet - the tag it is

@@ -542,25 +542,30 @@ series, use **Merge into...** instead.
 A new meter, plug or sensor comes with new entity ids, and a new entity id is a
 new series. The integration notices when an entity you send is gone - removed
 from Home Assistant, or unavailable for six hours - and exactly one other
-entity looks like its successor: the same device class, unit and state class,
-in the same area or on a device of the same name, reporting now, and not there
-beside the old one for more than a day. It then puts a card in
-**Settings → Repairs**: "Replaced? Keep its years in Tag Historian". Nothing is
-done until you answer it.
+entity looks like its successor: the same device class (an entity that has
+none is never offered), unit and state class, in the same area or on a device
+of the same name, reporting now, and not there beside the old one for more than
+a day. It then puts a card in **Settings → Repairs** that asks whether the old
+entity was replaced by the new one; opened, it is headed "Replaced? Keep its
+years in Tag Historian". Nothing is done until you answer it.
 
 - **Yes** asks Tag Historian to give the old series the new entity's id - or,
   when the new entity has a series already, to merge the two - and then sends
   the new entity in place of the old one. Nothing is copied or moved, the old
   id becomes a former name of the series, and it can be undone in Tag Historian
   Explorer under **Tags**. If Tag Historian cannot do it just then, nothing is
-  changed and the card stays.
+  changed and the card stays. The answer looks again first: if the old entity
+  reports again by then, or the new one is gone or no longer its one successor,
+  nothing is changed and the card is removed.
 - **No, they are two devices** changes nothing, and you are not asked about
   those two again.
-- **Ignore** is Home Assistant's own, and it keeps it.
+- **Ignore** is Home Assistant's own, and it keeps it, until you stop sending
+  the old entity.
 
 There is no card when two entities could each be the successor, when one new
-entity could succeed two old ones, or for an entity that was removed before
-this version had seen it; join those by hand, as in
+entity could succeed two old ones, for an entity without a device class, or for
+an entity that was removed before this version had seen it; join those by hand,
+as in
 [Replace a device, keep its history](https://taghistorian.com/docs/replace-device).
 For a meter, also record the replacement in Explorer (**Meter replaced at…** on
 the series), so the jump from the old meter's reading to the new one's is not

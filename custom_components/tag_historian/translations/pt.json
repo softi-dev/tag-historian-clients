@@ -257,7 +257,8 @@
         },
         "abort": {
           "carry_unavailable": "O Tag Historian não conseguiu fazer isso agora, então nada foi alterado — não foi possível alcançá-lo ou ele não aceitou o pedido. Se o Home Assistant também pediu de novo a chave desta integração, a chave foi recusada — dê uma nova a ela primeiro. Tente de novo por este cartão mais tarde.",
-          "carry_refused": "O Tag Historian recusou, e nada foi alterado. Ele respondeu:\n\n{message}"
+          "carry_refused": "O Tag Historian recusou, e nada foi alterado. Ele respondeu:\n\n{message}",
+          "no_longer_applies": "Isso não vale mais, então nada foi alterado e este cartão foi removido. Ou {old} voltou a informar ou não é mais enviada daqui, ou {new} sumiu, parou de informar ou não é mais a única entidade que pode tê-la substituído. Se as duas voltarem a combinar, o cartão volta."
         }
       }
     }
