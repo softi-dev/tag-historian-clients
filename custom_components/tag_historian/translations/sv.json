@@ -241,6 +241,25 @@
     "fast_power_does_not_fit": {
       "title": "Att skicka effektsensorer oftare ryms inte längre i din plan",
       "description": "”Skicka effektsensorer oftare” är ikryssad, men med {power_interval} sekunders mellanrum skulle dina valda entiteter kunna skicka upp till {readings_per_day} mätvärden per dygn, och din plan tillåter {daily_limit}. Därför skickas varje entitet, även effektsensorerna, tills vidare högst en gång per {min_interval} sekunder.\n\nDet händer när planens kvot minskar eller när en vald entitet blir en effektsensor efter att du valde. Effektsensorerna går tillbaka till {power_interval} sekunders mellanrum av sig själva, och det här kortet försvinner, så snart summan ryms igen. För att få den att rymmas, kryssa ur några entiteter under Konfigurera; för att sluta, kryssa ur ”Skicka effektsensorer oftare” där och behåll {min_interval} sekunder."
+    },
+    "entity_replaced": {
+      "title": "Byttes {old} ut mot {new}? Behåll dess år i Tag Historian",
+      "fix_flow": {
+        "step": {
+          "replaced_choice": {
+            "title": "Utbytt? Behåll dess år i Tag Historian",
+            "description": "{old} är borta eller har slutat rapportera i Home Assistant, och {new} har börjat: samma slags entitet, i samma område eller på en enhet med samma namn. Om den nya har ersatt den gamla kan Tag Historian hålla ihop de två som en historik.\n\nBehåll dess år, så läses historiken i {old_tag} under {new_tag} från och med nu, åren före inräknade, och mätvärdena från {new} sparas där. Ingenting kopieras: {old_tag} blir ett tidigare namn på taggen, och det kan ångras i Tag Historian Explorer. Om {new_tag} redan är en tagg slås de två ihop i stället: där båda har mätvärden under samma timme räknas den timmens siffror fram ur båda, och {old_tag} slutar räknas som en tagg. Integrationen skickar sedan {new} och inte längre {old}. Inga mätvärden justeras.{meter_note}\n\nIngenting ändras i själva Home Assistant: dess egen statistik och dess energipanel är som förut.\n\nEller svara att det är två enheter: då ändras ingenting, och du får inte frågan om de här två igen.",
+            "menu_options": {
+              "keep_years": "Ja, den är utbytt: behåll dess år",
+              "not_replaced": "Nej, det är två enheter"
+            }
+          }
+        },
+        "abort": {
+          "carry_unavailable": "Tag Historian kunde inte göra det här just nu, så ingenting ändrades – det gick inte att nå eller tog inte emot begäran. Om Home Assistant dessutom har bett om integrationens nyckel igen var det nyckeln som nekades – ge den en ny först. Försök igen från det här kortet senare.",
+          "carry_refused": "Tag Historian nekade, och ingenting ändrades. Det sa:\n\n{message}"
+        }
+      }
     }
   },
   "entity": {
@@ -336,6 +355,7 @@
     "wait_hours_other": "om ungefär {count} timmar",
     "refusal_said": "Tag Historian svarade på frågan: {refusal}",
     "no_reason_given": "ingen orsak angavs",
-    "refused_tags_unnamed": "(API:et namngav dem inte)"
+    "refused_tags_unnamed": "(API:et namngav dem inte)",
+    "replaced_meter_note": "{new} är en mätare. En ny mätare börjar på sin egen mätarställning, och det hoppet är ingen förbrukning. För att det inte ska räknas som förbrukning: registrera när mätaren byttes, i Tag Historian, på taggen, under ”Mätaren byttes…”. Taggen måste vara inställd som mätare där."
   }
 }

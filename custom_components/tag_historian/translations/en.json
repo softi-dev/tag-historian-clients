@@ -241,6 +241,25 @@
     "fast_power_does_not_fit": {
       "title": "Sending power sensors more often no longer fits your plan",
       "description": "\"Send power sensors more often\" is ticked, but at {power_interval} seconds your selected entities could send up to {readings_per_day} readings a day, and your plan allows {daily_limit}. So for now every entity, power sensors too, is sent at most once every {min_interval} seconds.\n\nThis happens when the plan's allowance goes down or a selected entity becomes a power sensor after you chose. The power sensors go back to every {power_interval} seconds by themselves, and this card goes away, as soon as the sum fits again. To make it fit, untick some entities under Configure; to stop it, untick \"Send power sensors more often\" there and keep {min_interval} seconds."
+    },
+    "entity_replaced": {
+      "title": "Was {old} replaced by {new}? Keep its years in Tag Historian",
+      "fix_flow": {
+        "step": {
+          "replaced_choice": {
+            "title": "Replaced? Keep its years in Tag Historian",
+            "description": "{old} is gone or has stopped reporting in Home Assistant, and {new} has started: the same kind of entity, in the same area or on a device of the same name. If the new one replaced the old one, Tag Historian can keep the two as one history.\n\nKeep its years, and the history in {old_tag} reads under {new_tag} from now on, the years before included, and the readings of {new} are stored there. Nothing is copied: {old_tag} becomes a former name of the tag, and it can be undone in the Tag Historian dashboard. If {new_tag} is a tag already, the two are merged instead: where both have readings in the same hour, that hour's figures are worked out from both, and {old_tag} stops counting as a tag. This integration then sends {new} and no longer {old}. No reading is adjusted.{meter_note}\n\nNothing is changed in Home Assistant itself: its own statistics and its Energy dashboard stay as they are.\n\nOr answer that they are two devices: nothing is changed, and you are not asked about these two again.",
+            "menu_options": {
+              "keep_years": "Yes, it was replaced: keep its years",
+              "not_replaced": "No, they are two devices"
+            }
+          }
+        },
+        "abort": {
+          "carry_unavailable": "Tag Historian could not do this just now, so nothing was changed - it could not be reached or did not take the request. If Home Assistant has also asked for this integration's key again, the key was refused - give it a new one first. Try again from this card later.",
+          "carry_refused": "Tag Historian refused, and nothing was changed. It said:\n\n{message}"
+        }
+      }
     }
   },
   "entity": {
@@ -336,6 +355,7 @@
     "wait_hours_other": "in about {count} hours",
     "refusal_said": "Tag Historian said, when asked: {refusal}",
     "no_reason_given": "no reason given",
-    "refused_tags_unnamed": "(the API did not name them)"
+    "refused_tags_unnamed": "(the API did not name them)",
+    "replaced_meter_note": "{new} is a meter. A new meter starts from its own reading, and that jump is not use. To keep it from being counted as use, record when the meter was replaced: in Tag Historian, on the tag, under \"Meter replaced at…\". The tag has to be set as a meter there."
   }
 }

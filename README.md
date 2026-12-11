@@ -17,7 +17,9 @@ keeps them:
   series of its own, the two are merged into one history under the old name -
   you choose on a Repairs card, or let the integration do it - and the
   merged-in series stops counting against your plan. A merge can be undone in Tag Historian Explorer. See
-  [When you rename an entity](#when-you-rename-an-entity).
+  [When you rename an entity](#when-you-rename-an-entity). With new ids instead,
+  a Repairs card offers to keep the old device's years under the new entity:
+  see [When you replace a device](#when-you-replace-a-device).
 - **On/off history too.** Lights, switches, fans, automations, helpers and
   binary sensors (on/off) and covers (open/closed) are stored as 1 and 0, so a
   chart shows when the heat pump ran. See [What one entity costs](#what-one-entity-costs).
@@ -535,6 +537,36 @@ Tag Historian Explorer (**Tags**, open the series, **Rename**) to keep its
 history in one piece - or, if readings under the new id have already started a
 series, use **Merge into...** instead.
 
+## When you replace a device
+
+A new meter, plug or sensor comes with new entity ids, and a new entity id is a
+new series. The integration notices when an entity you send is gone - removed
+from Home Assistant, or unavailable for six hours - and exactly one other
+entity looks like its successor: the same device class, unit and state class,
+in the same area or on a device of the same name, reporting now, and not there
+beside the old one for more than a day. It then puts a card in
+**Settings → Repairs**: "Replaced? Keep its years in Tag Historian". Nothing is
+done until you answer it.
+
+- **Yes** asks Tag Historian to give the old series the new entity's id - or,
+  when the new entity has a series already, to merge the two - and then sends
+  the new entity in place of the old one. Nothing is copied or moved, the old
+  id becomes a former name of the series, and it can be undone in Tag Historian
+  Explorer under **Tags**. If Tag Historian cannot do it just then, nothing is
+  changed and the card stays.
+- **No, they are two devices** changes nothing, and you are not asked about
+  those two again.
+- **Ignore** is Home Assistant's own, and it keeps it.
+
+There is no card when two entities could each be the successor, when one new
+entity could succeed two old ones, or for an entity that was removed before
+this version had seen it; join those by hand, as in
+[Replace a device, keep its history](https://taghistorian.com/docs/replace-device).
+For a meter, also record the replacement in Explorer (**Meter replaced at…** on
+the series), so the jump from the old meter's reading to the new one's is not
+counted as use. Nothing is changed in Home Assistant itself: its own statistics
+and its Energy dashboard stay as they are.
+
 ## In your language
 
 The dialogs, the Repairs cards, the `tag_historian.import_history` action and
@@ -611,6 +643,7 @@ Everything below that needs your attention shows up in **Settings → Repairs**.
 | Your account cannot write yet | Shows Tag Historian's own explanation, word for word |
 | **Send power sensors more often** no longer fits your plan's daily reading allowance | Sends every entity at the minimum interval, power sensors too, and says why on a card with the numbers; goes back to every 2 seconds by itself when the sum fits again - see [Power sensors more often](#power-sensors-more-often) |
 | An entity you send was renamed | Follows it and keeps its readings arriving in its history; renames the series in Tag Historian if you switched that on, or asks you on a card - see [When you rename an entity](#when-you-rename-an-entity) |
+| An entity you send is gone, and one new entity looks like its successor | Offers, on a card, to keep the old series' history under the new entity; nothing is changed until you answer - see [When you replace a device](#when-you-replace-a-device) |
 
 ## When the connection or Home Assistant goes away
 
