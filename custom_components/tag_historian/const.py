@@ -205,6 +205,8 @@ MAX_IMPORT_DAYS: Final = 3650
 STORAGE_VERSION: Final = 1
 STORAGE_KEY_FORWARDER: Final = "tag_historian.{entry_id}.forwarder"
 STORAGE_KEY_IMPORT: Final = "tag_historian.{entry_id}.import"
+# Where the feed of the loads' runs was read to, and the loads it named (runs.py).
+STORAGE_KEY_RUNS: Final = "tag_historian.{entry_id}.runs"
 
 # Dispatcher signal the import sensor listens on.
 SIGNAL_IMPORT_UPDATED: Final = "tag_historian_import_updated_{entry_id}"

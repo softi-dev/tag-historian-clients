@@ -291,6 +291,50 @@
         }
       }
     },
+    "event": {
+      "load_run": {
+        "name": "Runs: {name}",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "run_finished": "Run finished",
+              "run_revised": "Run revised",
+              "run_withdrawn": "Run withdrawn"
+            }
+          },
+          "run_id": {
+            "name": "Run"
+          },
+          "start": {
+            "name": "Started"
+          },
+          "end": {
+            "name": "Ended"
+          },
+          "duration": {
+            "name": "Duration (s)"
+          },
+          "energy_kwh": {
+            "name": "Energy (kWh)"
+          },
+          "end_kind": {
+            "name": "End found by",
+            "state": {
+              "step": "A fall matching its start",
+              "ramp": "Power ran down",
+              "floor": "The series fell below the load's draw",
+              "set": "Set by a person"
+            }
+          },
+          "end_clear": {
+            "name": "End clear"
+          },
+          "replaces": {
+            "name": "Replaces run"
+          }
+        }
+      }
+    },
     "sensor": {
       "history_import": {
         "state": {

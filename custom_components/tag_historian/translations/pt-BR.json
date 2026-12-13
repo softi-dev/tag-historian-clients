@@ -291,6 +291,50 @@
         }
       }
     },
+    "event": {
+      "load_run": {
+        "name": "Ciclos: {name}",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "run_finished": "Ciclo terminado",
+              "run_revised": "Ciclo revisado",
+              "run_withdrawn": "Ciclo retirado"
+            }
+          },
+          "run_id": {
+            "name": "Ciclo"
+          },
+          "start": {
+            "name": "Início"
+          },
+          "end": {
+            "name": "Fim"
+          },
+          "duration": {
+            "name": "Duração (s)"
+          },
+          "energy_kwh": {
+            "name": "Energia (kWh)"
+          },
+          "end_kind": {
+            "name": "Fim detectado por",
+            "state": {
+              "step": "Uma queda igual à subida inicial",
+              "ramp": "A potência foi caindo",
+              "floor": "A série caiu abaixo da potência do aparelho",
+              "set": "Definido por uma pessoa"
+            }
+          },
+          "end_clear": {
+            "name": "Fim claro"
+          },
+          "replaces": {
+            "name": "Substitui o ciclo"
+          }
+        }
+      }
+    },
     "sensor": {
       "history_import": {
         "state": {

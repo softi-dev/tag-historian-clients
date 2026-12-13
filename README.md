@@ -548,8 +548,9 @@ Three things read the same in every language, on purpose:
 
 - **The names of the sensors it adds** (under *Sensors it adds* below). The
   dialogs and this page point at them by name, and their entity ids do not
-  depend on the language. The Unusual binary sensors are named in your
-  language; their entity ids are the same in every one.
+  depend on the language. The Unusual binary sensors and the loads' event
+  entities are named in your language; their entity ids are the same in
+  every one, and so are the event types and attributes an automation reads.
   What `sensor.tag_historian_history_import` reads - idle, running, finished,
   stopped - is translated where Home Assistant shows it; its state, which an
   automation compares against, is the English word.
@@ -633,6 +634,84 @@ What it is, and is not:
 - **The name is in your language, the entity id is not**: `_unusual` after
   the entity's own id, whatever Home Assistant is set to. A sensor goes away
   with its entity when you stop sending that entity.
+
+## When a load finishes a run, as events
+
+From version 2026.17.0. A *load* in Tag Historian is an appliance it
+recognises in a power series by the step the series makes when the appliance
+switches on - a water heater, a car charger, a heat pump's compressor. You
+define loads in Tag Historian, on its Loads page; it then finds each load's
+runs in the readings and stores them with their start, end and energy. The
+integration gives every load an event entity, and fires an event on it when
+Tag Historian has found that the load finished a run:
+
+| | |
+|---|---|
+| `event.<load>_run` | One for each load of the account. For a load named *Water heater* it is `event.water_heater_run`, named *Runs: Water heater*. Its state is when it last fired, as for every event entity in Home Assistant |
+| `event_type` | `run_finished`, `run_revised` or `run_withdrawn` (below) |
+| `start`, `end` | When the run started and ended |
+| `duration` | Its length in seconds |
+| `energy_kwh` | What it used, in kWh, for a series in W, kW or MW; left out for any other unit |
+| `end_kind` | How Tag Historian found the end: `step` (a fall matching the rise it started with), `ramp` (the power ran down), `floor` (the series fell below what the load draws) or `set` (somebody set it in Tag Historian). It is not why the appliance stopped, which Tag Historian does not know |
+| `end_clear` | `false` when the end was not seen as such and the run is a maybe: it seems to have finished |
+| `run_id` | The run's id in Tag Historian. `replaces` is there too when a revised run takes the place of one fired under another id |
+
+```yaml
+automation:
+  - alias: "The water heater has finished"
+    trigger:
+      - platform: state
+        entity_id: event.water_heater_run
+    condition:
+      - "{{ trigger.to_state.attributes.event_type == 'run_finished' }}"
+    action:
+      - service: notify.notify
+        data:
+          message: >
+            The water heater ran for
+            {{ (trigger.to_state.attributes.duration / 60) | round }} min
+            and used {{ trigger.to_state.attributes.energy_kwh }} kWh.
+```
+
+Write the trigger like that, with nothing but the entity: several runs of one
+load can arrive in the same answer, and a trigger with `to:` or `from:` can
+miss all but the first on a Home Assistant that gives them the same time.
+
+What it is, and is not:
+
+- **After the fact, not as it stops.** Tag Historian finds a run by going
+  through the readings once an hour, after the hour the run ended in. The
+  event comes some minutes to more than an hour after the appliance stopped.
+  For a message sooner than that, Tag Historian's own alert "when it
+  finishes a run" on the load is the quicker way: it is told within
+  minutes of the end.
+- **Once.** Tag Historian numbers what it says and the integration keeps the
+  number it has read to, across restarts, so a run is fired once. It saves
+  that number before it fires: a Home Assistant that stops in that instant
+  has lost the event rather than fired it twice. The first time it asks,
+  nothing from before is fired, and after Home Assistant has been off, only
+  runs that ended within the last day are.
+- **`run_revised` and `run_withdrawn`.** A run is found from readings, and a
+  later look at the same readings can find it otherwise. When a run that was
+  fired gets another start, end or energy, `run_revised` says what holds
+  now - with `replaces` when it has a new id because its start moved. When
+  it is no run any more - you removed it on the Loads page, or it was not
+  found again - `run_withdrawn` says so. Tag Historian follows a run for
+  seven days after it last said something of it. An automation that only
+  wants to know that the appliance is done can ignore both.
+- **Not every end is a finished run.** A run that ended only because its
+  readings stopped is never fired: the source may have gone quiet with the
+  appliance still on. Nor is a run first found more than a day after it
+  ended, such as when history is gone through again.
+- **One entity a load.** It is made when Tag Historian names the load and
+  keeps its entity id when the load is renamed there; its name follows the
+  load's, at the latest from the next restart. Delete the load in Tag
+  Historian and the entity goes the next time the integration asks.
+- **Never in the way of the readings.** The integration asks every five
+  minutes at the soonest; a read that fails is tried again later and later,
+  up to an hour apart.
+- **Loads, not machines.** A series marked as a machine in Tag Historian
+  has stops with reasons there; those are not fired here.
 
 ## Sensors it adds
 
