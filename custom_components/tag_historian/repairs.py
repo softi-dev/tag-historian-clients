@@ -409,11 +409,25 @@ class EntityRenamedRepairFlow(RepairsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
         if self._merge:
-            return self.async_show_menu(
-                step_id="merge_choice",
-                menu_options=["merge_tags", "keep_apart"],
-                description_placeholders=self._placeholders(),
-            )
+            return await self.async_step_merge_choice()
+        return await self.async_step_rename_choice()
+
+    # The two menus are steps of their own: Home Assistant's flow manager
+    # refuses to show a menu or a form whose step id has no async_step_ method
+    # ("Handler ... doesn't support step ..."), and the card then cannot be
+    # opened from the Repairs page at all.
+    async def async_step_merge_choice(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        return self.async_show_menu(
+            step_id="merge_choice",
+            menu_options=["merge_tags", "keep_apart"],
+            description_placeholders=self._placeholders(),
+        )
+
+    async def async_step_rename_choice(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
         return self.async_show_menu(
             step_id="rename_choice",
             menu_options=["rename_tag", "new_tag"],

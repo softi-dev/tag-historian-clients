@@ -619,6 +619,12 @@ class EntityReplacedRepairFlow(RepairsFlow):
         )
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> FlowResult:
+        return await self.async_step_replaced_choice()
+
+    async def async_step_replaced_choice(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """The menu. Home Assistant's flow manager shows no step that has no method of its name."""
         if (stale := await self._async_no_longer_applies()) is not None:
             return stale
         return self.async_show_menu(
