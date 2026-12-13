@@ -35,8 +35,10 @@ allowance like any reading. A reading let go of while that allowance was
 spent is the exception: it is over the allowance, not lost to an outage, and
 is not read back (:meth:`StateForwarder._forfeit`). It does not re-send a
 reading Tag Historian may already have, because the live endpoint does not
-deduplicate: a batch that was on the wire when its answer was lost counts as
-delivered, never as a gap.
+deduplicate: where that is IN DOUBT - a batch whose answer was lost, or a run
+that did not stop cleanly - Tag Historian is asked first how new its newest
+reading of each tag is (:meth:`StateForwarder._async_settle_doubt`), and only
+what is newer than that is sent.
 
 A RENAMED entity (renames.py) keeps all of that. Its readings - live, read
 back or saved - go into the tag its history is in (``send_as``) until Tag
@@ -55,13 +57,15 @@ well as the ones still queued - see :meth:`StateForwarder.async_flush`, whose
 ``finally`` is the only thing standing between a cancelled request and forty
 readings nobody can account for.
 
-A METER is not left on a dropped reading. The minimum interval drops a reading
-that follows the last one too soon, and for a measurement that is the point.
-For a meter (state class ``total`` or ``total_increasing``) the newest reading
-held back is sent once the interval is up instead
-(:meth:`StateForwarder._hold_trailing`), so a burst ends on the reading the
-meter really ended on, and Tag Historian's increase for that hour is the real
-one.
+NO ENTITY is left on a dropped reading. The minimum interval is about how many
+readings are sent, never about which value an entity ends on: Home Assistant
+says nothing more of a state that stays, so a reading dropped for coming too
+soon could be the last one for hours - a power that went to 0 W a moment later
+and stood at what it was before, the door that closed again.
+So the newest reading held back is sent once the interval is up, with its own
+time (:meth:`StateForwarder._hold_trailing`), and the catch-up from the
+recorder does the same (:meth:`StateForwarder._async_backfill_entity`). It is
+still at most one reading per interval.
 
 Timing note: everything scheduled here goes through ``async_call_later``, and
 throttling compares the readings' OWN timestamps rather than a wall clock. Both
@@ -73,6 +77,7 @@ is provable rather than asserted.
 from __future__ import annotations
 
 import asyncio
+import math
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -91,9 +96,13 @@ from homeassistant.util import dt as dt_util
 
 from . import history
 from .api import (
+    TagHistorianAnsweredError,
     TagHistorianAuthError,
     TagHistorianClient,
     TagHistorianConnectionError,
+    TagHistorianError,
+    TagHistorianPermissionError,
+    TagHistorianUnansweredError,
     WriteOutcome,
     WriteResult,
 )
@@ -102,9 +111,12 @@ from .const import (
     BATCH_BUFFER_SIZE,
     BATCH_TIMEOUT_SECONDS,
     LOGGER,
+    LOSS_SAVE_SECONDS,
     MAX_POINTS_PER_REQUEST,
     MAX_QUEUE_LENGTH,
+    RECORDER_WAIT_SECONDS,
     RECORDER_WINDOW_HOURS,
+    WATERMARK_SAVE_SECONDS,
 )
 from .line_protocol import (
     encode_batch,
@@ -114,6 +126,7 @@ from .line_protocol import (
     recorded_state_value,
     retag_line,
     state_to_value,
+    tag_name_for_entity,
 )
 from .renames import registry_ids, removed_since, renamed_since
 from .selection import is_power_sensor
@@ -136,6 +149,69 @@ def _answered_wait(retry_after: int) -> float:
     countdown reaching 0 at midnight costs half a minute at most.)
     """
     return retry_after if retry_after >= 1 else CONNECTION_RETRY_SECONDS
+
+
+# How many times in a row Tag Historian may answer the question of what it has
+# with a list that cannot be used - one that is not the list, or that gives no
+# usable time for what is asked about - before it is taken to be unable to say.
+# An error is not that: it is waited out for as long as the write path waits
+# (SERVER_ERROR_GIVE_UP_SECONDS), and a 403 for this long. A host that cannot
+# be reached, a 429 and a 503 do not count at all: those pass.
+SETTLE_ATTEMPTS = 5
+SETTLE_REFUSED_SECONDS = 60 * 60
+
+# How long after a write whose answer never came "I do not have it" is asked
+# about again rather than believed: a gateway may still be holding the request,
+# and hand it over after the question.
+UNANSWERED_SETTLE_SECONDS = 120
+
+# The most one error adds to how long there has been nothing but errors: the
+# time up to it, but not a long stretch in which nothing was asked.
+ERROR_STEP_SECONDS = 120
+
+# How often, at most, an error that goes on is in the log as one.
+ERROR_LOG_SECONDS = 60 * 60
+
+# How many times, and how far apart, a gap the recorder could not be read for
+# is tried again. Live readings wait behind it meanwhile. Then it is let go of,
+# counted.
+RECORDER_TRIES = 10
+RECORDER_RETRY_SECONDS = 30
+
+# How many times one reading by itself is answered with an error, each time
+# with another entity's taken after it, before it is let go of. That is what
+# tells a reading that cannot be taken from a Tag Historian that takes none,
+# or fails now and then (StateForwarder._handle_server_error). Where only its
+# own entity has readings waiting, the next of those can be tried once, and is
+# after this many errors times as many.
+SERVER_ERROR_TRIES = 3
+
+# And where there is none to try either, and other readings wait behind it: how
+# many errors, with the question of what Tag Historian has answered before each.
+# An hour of them, at CONNECTION_RETRY_SECONDS.
+SERVER_ERROR_LONE_TRIES = 120
+
+# How long nothing but errors - of every batch, whatever is in it - is waited
+# out before the batch is let go of, counted. A Tag Historian that is broken
+# for hours is waited for; readings behind one it can never take are not held
+# up for good.
+SERVER_ERROR_GIVE_UP_SECONDS = 24 * 60 * 60
+
+# The counters that are saved with the buffer, so that a loss is still visible
+# after a restart.
+SAVED_COUNTERS = (
+    "dropped_overflow",
+    "dropped_quota",
+    "dropped_shutdown",
+    "dropped_inflight",
+    "dropped_not_numeric",
+    "gaps_not_read",
+)
+
+# How long a stop goes on starting requests, from when it began. One started
+# then can take HTTP_TIMEOUT_SECONDS more, and Home Assistant cancels what is
+# not done in its 20 seconds for every shutdown job put together.
+STOP_BUDGET_SECONDS = 6
 
 # How many requests the shutdown flush is allowed to make. Home Assistant is
 # waiting on this, so the buffer gets a few batches and not a drain loop; the
@@ -163,15 +239,30 @@ INFLIGHT_WAIT_SECONDS = 5
 # log of every entity in a badly configured house.
 MAX_UNSTORABLE_NAMES = 10
 
-# The state classes of a meter: a reading that only grows, or one that grows
-# and starts over (Home Assistant's SensorStateClass). A meter's last reading
-# before it goes quiet is worth a trailing send (StateForwarder._hold_trailing).
-METER_STATE_CLASSES = frozenset({"total", "total_increasing"})
+# The last microsecond of one.
+END_OF_SECOND = 1 - 1e-6
 
 
-def _is_meter(state: State) -> bool:
-    """Whether Home Assistant says this entity is a meter (its state_class)."""
-    return str(state.attributes.get("state_class") or "") in METER_STATE_CLASSES
+def _floats(saved: Any) -> dict[str, float]:
+    """What is a number in something read back from the file, whatever the rest of it is."""
+    if not isinstance(saved, dict):
+        return {}
+    return {
+        str(key): float(value)
+        for key, value in saved.items()
+        if isinstance(value, int | float) and not isinstance(value, bool)
+    }
+
+
+def _throttle_from(stamp: float) -> float:
+    """What the minimum interval runs from, after a watermark.
+
+    One taken from Tag Historian's own newest reading is the end of the second
+    it was sent in (:meth:`StateForwarder._async_settle_doubt`), and the
+    reading was made somewhere in it.
+    """
+    second = math.floor(stamp)
+    return second if stamp - second > END_OF_SECOND - 1e-6 else stamp
 
 
 class Queued(NamedTuple):
@@ -187,10 +278,53 @@ class Queued(NamedTuple):
     # (renames.py). Saved with the reading, so a reading still held when the
     # rename is settled can be sent where the entity's readings go by then.
     sent_as: str = ""
+    # Not saved. What the minimum interval ran from once it went out - later
+    # than its own time for one that was held back - and its value: where the
+    # catch-up goes on from, so it comes to what the live path came to.
+    went: float | None = None
+    value: float | None = None
 
     @property
     def encoded_for(self) -> str:
         return self.sent_as or self.entity_id
+
+
+def _pace_of(item: Queued) -> tuple[float, float, float | None]:
+    """A reading's timestamp, what the interval runs from after it, and its value."""
+    went = item.timestamp if item.went is None else item.went
+    return item.timestamp, went, item.value
+
+
+def _in_doubt(batch: list[Queued]) -> dict[str, tuple[float, str, int]]:
+    """Per entity of a batch: its newest reading, the entity its tag is named for, and how many."""
+    doubt: dict[str, tuple[float, str, int]] = {}
+    for item in batch:
+        stamp, _, count = doubt.get(item.entity_id, (item.timestamp, "", 0))
+        doubt[item.entity_id] = (max(stamp, item.timestamp), item.encoded_for, count + 1)
+    return doubt
+
+
+class ErrorClock:
+    """For how long there has been nothing but errors, not counting time nothing was asked in."""
+
+    def __init__(self) -> None:
+        self.seconds = 0.0
+        self._last: float | None = None
+
+    def error(self) -> float:
+        now = dt_util.utcnow().timestamp()
+        if self._last is not None:
+            self.seconds += min(max(0.0, now - self._last), ERROR_STEP_SECONDS)
+        self._last = now
+        return self.seconds
+
+    def interrupted(self) -> None:
+        """Something that says nothing either way: a host that did not answer."""
+        self._last = None
+
+    def reset(self) -> None:
+        self.seconds = 0.0
+        self._last = None
 
 
 @dataclass
@@ -219,14 +353,11 @@ class ForwarderStats:
     # had already been saved, or a save that failed. Rare by construction -
     # what the last flush cannot deliver is saved to .storage instead.
     dropped_shutdown: int = 0
-    # Readings that had already LEFT the buffer and were in a request that
-    # never finished - the entry reloaded underneath it, Home Assistant stopped
-    # while it was still open, or the write raised something nobody
-    # anticipated. Separate from dropped_shutdown because it is the only
-    # counter that can overstate: the endpoint may well have taken the batch
-    # before the socket went, and there is no way from here to know. They are
-    # not read back from the recorder either, for the same reason.
-    # See :meth:`StateForwarder.async_flush`.
+    # Readings that may have been stored and may not, and will not be sent
+    # again because nobody can say: a request that never came back, or the
+    # last moments before a crash, when Tag Historian could not tell what it
+    # has. Separate from dropped_shutdown because it is the only counter that
+    # can overstate. See :meth:`StateForwarder._async_settle_doubt`.
     dropped_inflight: int = 0
     # Readings the entity genuinely produced and this integration cannot
     # store: a state that is a word rather than a number, and not one of the
@@ -236,6 +367,10 @@ class ForwarderStats:
     # "unavailable", which is Home Assistant saying it has nothing to report
     # and is correctly a gap. See :func:`.line_protocol.state_to_value`.
     dropped_not_numeric: int = 0
+    # Gaps, of one entity each, that the recorder could not be read for, time
+    # after time. How many readings were in them nobody knows, so this is not
+    # part of the readings dropped.
+    gaps_not_read: int = 0
     # Readings read back from the recorder to fill a gap - an overflow, a
     # restart, a stretch with the entry disabled - and queued to send. Part of
     # ``sent`` once delivered; counted here so the gap they filled is visible.
@@ -248,6 +383,8 @@ class ForwarderStats:
     # Which entities produced the states above, so the diagnostic sensor can
     # name them. Bounded: this is a hint on an attribute, not a log.
     unstorable_entities: list[str] = field(default_factory=list)
+    # Whether the saved counters have been added, once per Home Assistant run.
+    loaded: bool = False
 
 
 class StateForwarder:
@@ -281,6 +418,9 @@ class StateForwarder:
         # daily allowance (fast_power.FastPowerGuard, through
         # set_power_interval). Never longer than the minimum interval.
         self._power_interval = power_interval
+        # The plan's daily allowance as last read, kept across a restart: the
+        # guard goes by it until it is read again.
+        self.daily_limit: int | None = None
         # Where the buffer goes when the forwarder stops, and where the
         # acknowledged watermark is kept across a restart. None only in tests
         # that are about something else; Home Assistant always gets one.
@@ -292,9 +432,9 @@ class StateForwarder:
         # ``_acked`` be a watermark rather than a guess.
         self._backfill: deque[Queued] = deque()
         # Per entity, the timestamp of the newest reading Tag Historian has
-        # answered for - delivered, or refused for good (a 422, a 403), or on
-        # the wire when its answer was lost. Everything up to it is accounted
-        # for; a gap is what lies between it and the oldest reading still held.
+        # answered for - delivered, or refused for good (a 422, a 403).
+        # Everything up to it is accounted for; a gap is what lies between it
+        # and the oldest reading still held.
         self._acked: dict[str, float] = {}
         # {entity_id: entity registry id} for what is saved, so the next run
         # finds a renamed entity's buffer and watermark under its new id.
@@ -302,7 +442,13 @@ class StateForwarder:
         # the registry no longer knows the old one.
         self._registry_ids: dict[str, str] = {}
         self._last_sent: dict[str, datetime] = {}
-        # Per meter, the newest reading the minimum interval held back and the
+        # The newest one queued, live or read back, and its value: to tell a
+        # held reading that says no more.
+        self._last_value: dict[str, tuple[float, float]] = {}
+        # Of the reading at the watermark: its timestamp, what the interval
+        # ran from then, its value.
+        self._acked_pace: dict[str, tuple[float, float, float | None]] = {}
+        # Per entity, the newest reading the interval held back and the
         # timer that sends it (_hold_trailing). At most one of each per
         # selected entity; both go when it is sent, let go of, or stopped.
         self._trailing: dict[str, tuple[State, float]] = {}
@@ -333,6 +479,73 @@ class StateForwarder:
         # When this forwarder started listening: where the gap of an entity
         # nothing has been acknowledged for begins.
         self._listening_since: float = dt_util.utcnow().timestamp()
+        # The same for an entity nothing has been acknowledged for in an
+        # earlier run either: when the first of them started listening.
+        self._since: dict[str, float] = {}
+        # Listening and buffering, sending nothing: until Tag Historian has
+        # been reached for the first time.
+        self._holding = False
+        # How many of the readings at the front of the buffer each earlier run
+        # left, oldest run first. Between two of them - and between the last
+        # and the live ones - is a stretch nobody listened through, so each is
+        # sent by itself and followed by a read-back (_tidy_segments).
+        self._segments: deque[int] = deque()
+        self._inflight_restored = False
+        # What may have been stored and may not: per entity, the newest such
+        # reading, the entity its tag is named for, and how many there are.
+        # Nothing is sent before Tag Historian has been asked.
+        self._doubt: dict[str, tuple[float, str, int]] = {}
+        # A crash: everything since the watermark may have been stored - or,
+        # when Tag Historian cannot say, everything up to _doubt_until.
+        self._doubt_all = False
+        self._doubt_until = 0.0
+        # The crashed run was one that did not save as it went: how much of
+        # what is after its watermark was delivered, nobody can guess at.
+        self._doubt_old = False
+        self._settle_failures = 0
+        self._settle_errors = ErrorClock()
+        # Before this, "I do not have it" is not believed yet.
+        self._unanswered_until = 0.0
+        # Per entity, the end of a stretch that is counted, not sent - and the
+        # readings in it that were held as well, and are counted already.
+        self._doubtful_until: dict[str, float] = {}
+        self._counted: dict[str, set[float]] = {}
+        # After a crash, per entity: Tag Historian's newest second, what was
+        # acknowledged before, and the held readings of that second. Where
+        # there are several, it may have only one of them.
+        self._same_second: dict[str, tuple[float, float, set[float]]] = {}
+        # Whether a batch on the wire when the buffer was saved is in the save.
+        self._inflight_saved = False
+        # Stopped with a gap not read back to its end: live readings must not
+        # go past it.
+        self._cut_short = False
+        # The final save is being put together: nothing it says is to change.
+        self._sealed = False
+        self._stop_by: float | None = None
+        self._recorder_written = False
+        self._unsub_recorder: CALLBACK_TYPE | None = None
+        # Whether the reading just popped came after a stretch nobody listened
+        # through and nobody has read back yet.
+        self._popped_past_hole = False
+        self._unsub_save: CALLBACK_TYPE | None = None
+        self._save_due = 0.0
+        # What the file says of _sending_ok, and when that last changed.
+        self._disk_sending_ok = False
+        self._state_saved_at = float("-inf")
+        # An answer that was an error of Tag Historian's own, and how far
+        # taking it apart has come (_handle_server_error).
+        self._errors_since: float | None = None
+        self._errors = ErrorClock()
+        self._error_logged_at = float("-inf")
+        self._error_limit: int | None = None
+        self._error_batch = 0
+        self._error_tries = 0
+        self._error_proofs = 0
+        self._error_answered = False
+        self._suspect: Queued | None = None
+        self._last_failed: Queued | None = None
+        self._probed: set[str] = set()
+        self._probing = False
         # Whether writes are going through. Saved when it changes, because the
         # watermark on disk is exact only while it is false - see async_restore.
         #
@@ -353,8 +566,8 @@ class StateForwarder:
         self._over_allowance = False
         self._backfill_task: asyncio.Task[None] | None = None
         self._backfill_running = False
-        # The entity a backfill pass is reading right now, if any.
-        self._reading_back: str | None = None
+        # The entities a backfill pass has yet to finish with.
+        self._unread: set[str] = set()
         # Set when the buffer evicted readings. A backfill pass starts at
         # once - it reads the recorder now and sends when Tag Historian takes
         # data again - and live readings wait behind it, because a live one
@@ -383,23 +596,17 @@ class StateForwarder:
           watermark is exact: what is between it and the oldest restored
           reading is a gap the recorder can fill.
 
-        * it did NOT stop: a crash, a power cut, a kill. Its buffer is gone
-          and the watermark on disk is the one saved when it started, or when
-          writes last began or stopped failing. If they were failing at the
-          end - or that run had not had a single answer yet - nothing was
-          acknowledged since that save and the watermark is exact: the whole
-          outage is read back, the buffer that run had restored included. (The
-          one reading that can then arrive twice is a retry Tag Historian took
-          in the very moment of the crash, whose answer never came.) If they
-          were going through, some readings after it may already be in Tag
-          Historian, and the live endpoint does not deduplicate, so nothing is
-          read back: the last second or so before the crash may be missing,
-          and nothing is doubled. The recorder itself loses its last few
-          seconds to a power cut, so this asks for no more than it can give.
+        * it did NOT stop: a crash, a power cut, a kill. Its buffer is gone -
+          the recorder has it - and the watermark on disk is at most some
+          minutes old, so some readings after it may already be in Tag
+          Historian. It is asked what it has before anything is sent
+          (:meth:`_async_settle_doubt`), and everything newer is read back.
 
         The store is then marked as a run in progress at once, so a crash
         after this does not bring back - and send twice - a buffer this run
-        has already sent.
+        has already sent. The restored readings stay in the file, under
+        another key, until they are delivered: for an entity the recorder
+        leaves out they are the only copy.
 
         An entity renamed since the save (renames.py) is picked up under its
         new id: its watermark, so its gap is read back from where Tag
@@ -416,6 +623,13 @@ class StateForwarder:
         except Exception:  # a corrupt file must not stop setup
             LOGGER.exception("Tag Historian could not read its saved buffer; starting empty")
             saved = {}
+        if not isinstance(saved, dict):
+            saved = {}
+        self._add_saved_counters(saved.get("counters"))
+        now = dt_util.utcnow().timestamp()
+        limit = saved.get("daily_limit")
+        if isinstance(limit, int) and not isinstance(limit, bool):
+            self.daily_limit = limit
 
         saved_ids = {str(k): str(v) for k, v in (saved.get("registry_ids") or {}).items()}
         renamed = renamed_since(self.hass, saved_ids, self._entity_ids)
@@ -452,33 +666,104 @@ class StateForwarder:
             # reading back from the older could send what Tag Historian has
             # answered for already.
             acked[entity_id] = max(float(stamp), acked.get(entity_id, float("-inf")))
-        if saved.get("clean"):
-            restored = [
-                self._restored(item, renamed)
-                for item in saved.get("queue") or []
-                if isinstance(item, list | tuple) and len(item) in (3, 4)
-            ][-MAX_QUEUE_LENGTH:]
-            self._queue.extend(restored)
-            self.stats.restored += len(restored)
-            self.stats.queued = self._held()
-            for item in restored:
-                stamp = datetime.fromtimestamp(item.timestamp, UTC)
-                if (last := self._last_sent.get(item.entity_id)) is None or stamp > last:
-                    self._last_sent[item.entity_id] = stamp
-            self._acked = acked
-        elif saved and saved.get("sending_ok") is False:
-            self._acked = acked
-        elif saved:
+        clean = bool(saved.get("clean"))
+        self._acked = acked
+        self._since = {
+            renamed.get(entity_id, entity_id): stamp
+            for entity_id, stamp in _floats(saved.get("since")).items()
+            if renamed.get(entity_id, entity_id) in self._entity_ids and stamp <= now
+        }
+        for entity_id in self._entity_ids:
+            if entity_id not in acked:
+                # Before the save below: killed before the next one, the run
+                # after this still knows.
+                self._since.setdefault(entity_id, now)
+
+        items = saved.get("queue" if clean else "held")
+        restored = [
+            self._restored(item, renamed)
+            for item in (items if isinstance(items, list) else [])
+            if isinstance(item, list | tuple) and len(item) in (3, 4)
+        ]
+        self._queue.extend(restored)
+        segments = saved.get("segments")
+        if (
+            isinstance(segments, list)
+            and all(isinstance(n, int) and n > 0 for n in segments)
+            and sum(segments) == len(restored)
+        ):
+            self._segments.extend(segments)
+        elif restored:
+            self._segments.append(len(restored))
+        while len(self._queue) > MAX_QUEUE_LENGTH:
+            # A batch that was on the wire is saved on top of a full buffer.
+            self._pop_oldest()
+            self.stats.dropped_overflow += 1
+        while self._segments and self._segments[0] == 0:
+            self._segments.popleft()
+        self.stats.restored += len(self._queue)
+        self.stats.queued = self._held()
+        for item in self._queue:
+            stamp = datetime.fromtimestamp(item.timestamp, UTC)
+            if (last := self._last_sent.get(item.entity_id)) is None or stamp > last:
+                self._last_sent[item.entity_id] = stamp
+
+        doubt = saved.get("doubt")
+        for entity_id, value in (doubt if isinstance(doubt, dict) else {}).items():
+            try:
+                stamp, sent_as, count = float(value[0]), str(value[1]), int(value[2])
+            except (TypeError, ValueError, IndexError, KeyError):
+                continue
+            self._doubt[renamed.get(str(entity_id), str(entity_id))] = (stamp, sent_as, count)
+        suspect = saved.get("suspect")
+        if isinstance(suspect, list) and len(suspect) == 2:
+            # What the answer to the question makes of it is all that is left of it.
+            entity_id, stamp = str(suspect[0]), _floats({"": suspect[1]}).get("", now)
+            self._suspect = Queued(renamed.get(entity_id, entity_id), stamp, "")
+        saved_at = dt_util.parse_datetime(str(saved.get("saved_at") or ""))
+        since_save = now - saved_at.timestamp() if saved_at is not None else 0.0
+        if saved and (not clean or saved.get("doubt_all")):
+            self._doubt_all = True
+            self._doubt_until = _floats({"": saved.get("doubt_until")}).get("", 0.0)
+            if not clean and saved.get("sending_ok") is not False:
+                # How far it can have sent without saving that it had. A file
+                # from before it saved as it went says nothing about that.
+                # And not past now: what this run listens to, it has not sent.
+                spacing = _floats({"": saved.get("save_every")}).get("")
+                reach = now
+                if saved_at is not None and spacing is not None:
+                    reach = saved_at.timestamp() + spacing + 60
+                else:
+                    self._doubt_old = True
+                self._doubt_until = max(self._doubt_until, reach)
+            self._doubt_until = min(self._doubt_until, now)
+            self._doubt_old = self._doubt_old or bool(saved.get("doubt_old"))
+        if not clean and saved:
             LOGGER.warning(
-                "Home Assistant did not stop cleanly last time. Readings from its last "
-                "moments may be missing in Tag Historian; they are not read back from the "
-                "recorder, because some of them may already have been delivered"
+                "Home Assistant did not stop cleanly last time. Tag Historian is asked what it "
+                "has, and what it does not have is read back from the recorder"
             )
+        if self._doubt and since_save < CONNECTION_RETRY_SECONDS:
+            # A request cut short a moment ago may be being stored right now.
+            self._pause(CONNECTION_RETRY_SECONDS - max(0.0, since_save))
+        if self._doubt and saved_at is not None:
+            self._unanswered_until = min(now, saved_at.timestamp()) + UNANSWERED_SETTLE_SECONDS
 
         for entity_id, stamp in self._acked.items():
-            self._last_sent.setdefault(entity_id, datetime.fromtimestamp(stamp, UTC))
+            self._last_sent.setdefault(
+                entity_id, datetime.fromtimestamp(_throttle_from(stamp), UTC)
+            )
 
         await self._async_save(clean=False)
+
+    def _add_saved_counters(self, saved: Any) -> None:
+        """What an earlier Home Assistant run lost. Once: a reload's counters are still in memory."""
+        if self.stats.loaded:
+            return
+        self.stats.loaded = True
+        for name, count in _floats(saved).items():
+            if name in SAVED_COUNTERS:
+                setattr(self.stats, name, getattr(self.stats, name) + int(count))
 
     def _restored(self, item: list[Any] | tuple[Any, ...], renamed: dict[str, str]) -> Queued:
         """One saved reading: under its entity's id as it is now, for the tag it sends to now.
@@ -509,8 +794,8 @@ class StateForwarder:
         return Queued(entity_id, held.timestamp, line, "" if target == entity_id else target)
 
     @callback
-    def async_start(self) -> None:
-        """Subscribe to the selected entities.
+    def async_listen(self) -> None:
+        """Subscribe to the selected entities and buffer. Nothing is sent until :meth:`async_start`.
 
         An empty selection subscribes to nothing at all rather than to
         everything - that is the correct reading of "the user picked nothing",
@@ -532,7 +817,11 @@ class StateForwarder:
         self._unsub_stop = self.hass.async_add_shutdown_job(
             HassJob(self._async_handle_stop, "tag_historian_shutdown")
         )
+        self._holding = True
         self._listening_since = dt_util.utcnow().timestamp()
+        for entity_id in self._entity_ids:
+            if entity_id not in self._acked:
+                self._since.setdefault(entity_id, self._listening_since)
 
         if self._entity_ids:
             self._unsub_state = async_track_state_change_event(
@@ -541,9 +830,19 @@ class StateForwarder:
         else:
             LOGGER.debug("No entities selected; forwarding nothing")
 
-        # What a previous run left behind goes out first.
-        self._schedule_flush()
+    @callback
+    def async_start(self) -> None:
+        """Begin to send - and to listen, if it does not yet."""
+        if self._stopping:
+            return
+        if self._unsub_stop is None:
+            self.async_listen()
+        self._holding = False
+
+        # What a previous run left behind goes out first. The read-back is
+        # asked for first, so that no live reading can go before it.
         self._request_backfill()
+        self._schedule_flush()
 
     # ------------------------------------------------------------------
     # Stopping
@@ -568,12 +867,23 @@ class StateForwarder:
             self._unsub_stop()
             self._unsub_stop = None
         self._cancel_timer()
+        if self._unsub_save is not None:
+            self._unsub_save()
+            self._unsub_save = None
         for unsub in self._trailing_timers.values():
             unsub()
         self._trailing_timers.clear()
         if self._backfill_task is not None and not self._backfill_task.done():
             self._backfill_task.cancel()
+        if self._unsub_recorder is not None:
+            self._unsub_recorder()
+            self._unsub_recorder = None
         self._backfill_room.set()
+
+    @property
+    def holding(self) -> bool:
+        """Listening and buffering, sending nothing yet (:meth:`async_listen`)."""
+        return self._holding and not self._stopping
 
     async def async_shutdown(self) -> None:
         """Stop listening, wait for the wire, deliver what it can, save the rest.
@@ -601,20 +911,49 @@ class StateForwarder:
 
         Four things happen here, in order:
 
-        1. stop listening, so nothing new arrives;
+        1. stop listening, so nothing new arrives - and save the buffer, all of
+           it in doubt: Home Assistant may be killed while it stops, and of an
+           entity the recorder leaves out this is the only copy;
         2. wait, bounded, for a request that is already on the wire, so the
            common case (a restart or a reload landing mid-write) DELIVERS
            those readings rather than losing them;
         3. flush what is still buffered, a few requests' worth;
-        4. save whatever is left, with the watermark, for the next start.
+        4. save whatever is left, with the watermark, for the next start -
+           also when Home Assistant runs out of patience and cancels this.
         """
+        if self._closed:
+            return
+        self._begin_stop()
+        self._stop_by = self.hass.loop.time() + STOP_BUDGET_SECONDS
+        # A reading still held back goes with the last flush, or is saved with
+        # the buffer: it is the one its burst ended on.
+        self._release_trailing()
+        try:
+            if self._queue or self._inflight:
+                await self._async_save(clean=True, doubt_all=not self._in_doubt)
+            await self._async_settle_inflight()
+            await self._async_final_flush()
+        finally:
+            await self._async_save_rest()
+
+    async def async_put_back(self) -> None:
+        """The entry could not be set up: save what there is, and ask nobody anything."""
+        if self._closed:
+            return
+        self._begin_stop()
+        self._release_trailing()
+        self._holding = True
+        await self._async_save_rest()
+
+    @callback
+    def _begin_stop(self) -> None:
+        # A gap not read back to its end is the next start's to read. A live
+        # reading delivered now would move the watermark past it.
+        self._cut_short = self._cut_short or self._backfill_running or (
+            self._backfill_wanted and history.recorder_ready(self.hass)
+        )
         self._stopping = True
         self.async_stop()
-        # A meter's reading still held back goes with the last flush, or is
-        # saved with the buffer: it is the reading its burst ended on.
-        self._release_trailing()
-        await self._async_settle_inflight()
-        await self._async_final_flush()
 
     async def _async_settle_inflight(self) -> None:
         """Give a request that is already on the wire time to answer.
@@ -623,9 +962,9 @@ class StateForwarder:
         request. Cancelling it would guarantee the loss this method exists to
         avoid, whereas letting it run means one of two honest endings - it
         answers and the readings are counted as sent, or Home Assistant cancels
-        it moments later (the unload's own task sweep, or stage 2 of a stop)
-        and :meth:`async_flush`'s ``finally`` counts the batch as abandoned.
-        Both move a number.
+        it moments later (the unload's own task sweep, or stage 2 of a stop),
+        and the batch is in what was saved, in doubt, for the next start to
+        ask about.
         """
         task = self._flush_task
         if task is None or task.done():
@@ -651,7 +990,7 @@ class StateForwarder:
         await self.async_shutdown()
 
     async def _async_final_flush(self) -> None:
-        """A few last delivery attempts, bounded, then save what is left.
+        """A few last delivery attempts, bounded.
 
         The pause is ignored on purpose. If the API asked us to wait until
         midnight this single request will be refused again and the readings are
@@ -663,18 +1002,16 @@ class StateForwarder:
         request is genuinely in flight with a batch already popped off the
         queue, and forcing it false here would let this loop pop the same
         readings a second time and send them twice - the endpoint does not
-        deduplicate. A flush already running is left to finish; whatever it
-        does not take is saved below. :meth:`_async_settle_inflight` has
-        already given it its chance by the time this runs.
-
-        The backfill's read-ahead is not saved: those readings are still in the
-        recorder and still past the watermark, so the next start reads them
-        again. (:meth:`_may_forfeit` is what keeps the second half true.)
+        deduplicate. A flush already running is left to finish; the batch it
+        carries is saved, in doubt. :meth:`_async_settle_inflight` has already
+        given it its chance by the time this runs.
         """
         self._paused = False
 
         for _ in range(FINAL_FLUSH_ATTEMPTS):
             if not self._queue and not self._backfill:
+                break
+            if self._stop_by is not None and self.hass.loop.time() >= self._stop_by:
                 break
             before = self._held()
             try:
@@ -691,6 +1028,16 @@ class StateForwarder:
                 # the same request against the same answer.
                 break
 
+    async def _async_save_rest(self) -> None:
+        """Save what is left, for the next start.
+
+        The backfill's read-ahead is not saved: those readings are still in the
+        recorder and still past the watermark, so the next start reads them
+        again. (:meth:`_may_forfeit` is what keeps the second half true.)
+        """
+        if self._closed:
+            return
+        self._sealed = True
         self._cancel_timer()
         self._paused = False
         self._backfill.clear()
@@ -704,6 +1051,7 @@ class StateForwarder:
                     len(self._queue),
                 )
             self._queue.clear()
+            self._segments.clear()
         elif self._store is not None:
             await self._async_save(clean=True)
 
@@ -723,38 +1071,65 @@ class StateForwarder:
             lost,
         )
 
-    async def _async_save(self, *, clean: bool) -> bool:
+    async def _async_save(self, *, clean: bool, doubt_all: bool = False) -> bool:
         """Write the watermark - and on a clean stop the buffer - to .storage.
 
-        A batch still on the wire is saved as ACKNOWLEDGED. Its answer may yet
-        say "not taken", and then it is counted as lost; the other way round,
-        saving it as a gap, would have the next start read it back from the
-        recorder and send it a second time if it HAD landed. Overstating a
-        loss is visible; a doubled reading in somebody's history is not.
+        A batch still on the wire is saved as what it is: perhaps stored. Its
+        readings go first in the buffer, and the next start asks Tag Historian
+        before it sends them. (One read back from the recorder is only marked;
+        the recorder still has it.) ``doubt_all``: all of it is about to be sent.
         """
         if self._store is None:
             return False
 
-        acked = dict(self._acked)
-        for item in self._inflight or []:
-            if item.timestamp > acked.get(item.entity_id, float("-inf")):
-                acked[item.entity_id] = item.timestamp
-        queue = [list(item) for item in self._queue] if clean else []
+        inflight = self._inflight or []
+        doubt = {**self._doubt, **_in_doubt(inflight)}
+        front = [] if self._inflight_from_backfill else inflight
+        segments = list(self._segments)
+        if front and self._inflight_restored and segments:
+            segments[0] += len(front)
+        restored = sum(segments)
+        items = [*front, *self._queue]
+        if clean and len(items) > restored:
+            segments.append(len(items) - restored)
+        saved = [list(item[:4]) for item in (items if clean else items[:restored])]
+        # Not taken to be on the wire any more by the time it is written.
+        self._inflight_saved = clean and bool(inflight)
 
         data: dict[str, Any] = {
             "clean": clean,
             "sending_ok": self._sending_ok,
-            "acked": acked,
-            "queue": queue,
+            "acked": dict(self._acked),
+            "queue": saved if clean else [],
             # How the next run finds an entity renamed in between (renames.py).
-            "registry_ids": self._registry_ids_of({*acked, *(item[0] for item in queue)}),
+            "registry_ids": self._registry_ids_of(
+                {*self._acked, *self._since, *doubt, *(item[0] for item in saved)}
+            ),
             "saved_at": dt_util.utcnow().isoformat(),
             "stopped_at": dt_util.utcnow().isoformat() if clean else None,
+            # From here on nothing an older version knows of, or reads.
+            "held": [] if clean else saved,
+            "segments": [n for n in segments if n],
+            "doubt": {entity_id: list(value) for entity_id, value in doubt.items()},
+            "doubt_all": doubt_all or self._doubt_all or bool(self._doubtful_until),
+            "doubt_until": dt_util.utcnow().timestamp() if doubt_all else self._doubt_until,
+            "doubt_old": self._doubt_old,
+            "suspect": list(self._suspect[:2]) if self._suspect is not None else None,
+            "since": {e: s for e, s in self._since.items() if e not in self._acked},
+            "save_every": WATERMARK_SAVE_SECONDS,
+            "daily_limit": self.daily_limit,
+            "counters": {name: getattr(self.stats, name) for name in SAVED_COUNTERS},
         }
+        on_disk = self._disk_sending_ok
+        if on_disk != self._sending_ok:
+            self._disk_sending_ok = self._sending_ok
+            self._state_saved_at = dt_util.utcnow().timestamp()
         try:
             await self._store.async_save(data)
         except Exception:  # reported, and the caller counts the loss
             LOGGER.exception("Tag Historian could not save its buffer")
+            self._disk_sending_ok = on_disk
+            self._inflight_saved = False
             return False
         return True
 
@@ -783,6 +1158,28 @@ class StateForwarder:
         )
 
     @callback
+    def _save_within(self, seconds: float) -> None:
+        """Save within this long, together with whatever else asks for it meanwhile."""
+        if self._store is None or self._closed or self._stopping:
+            return
+        due = dt_util.utcnow().timestamp() + seconds
+        if self._unsub_save is not None:
+            if self._save_due <= due:
+                return
+            self._unsub_save()
+        self._save_due = due
+        self._unsub_save = async_call_later(
+            self.hass,
+            seconds,
+            HassJob(self._on_save_due, "tag_historian_save_due", cancel_on_shutdown=True),
+        )
+
+    @callback
+    def _on_save_due(self, _now: object) -> None:
+        self._unsub_save = None
+        self._save_soon()
+
+    @callback
     def _cancel_timer(self) -> None:
         if self._unsub_timer is not None:
             self._unsub_timer()
@@ -799,8 +1196,20 @@ class StateForwarder:
         For fast_power.FastPowerGuard, which keeps the option inside the plan's
         daily allowance. A reading already held is sent as it is; only what
         arrives from now on, and the next catch-up, is judged by the new pace.
+        So is when one held back by the interval goes out.
         """
+        if power_interval == self._power_interval:
+            return
         self._power_interval = power_interval
+        for entity_id in list(self._trailing_timers):
+            self._time_trailing(entity_id)
+
+    @callback
+    def remember_daily_limit(self, limit: int) -> None:
+        """The plan's daily allowance, for the next start to go by until it is read again."""
+        if limit != self.daily_limit:
+            self.daily_limit = limit
+            self._save_within(WATERMARK_SAVE_SECONDS)
 
     def _interval_for(self, entity_id: str, state: State | None = None) -> float:
         """The fewest seconds between two readings of this entity.
@@ -845,17 +1254,19 @@ class StateForwarder:
 
         stamp = new_state.last_updated
         last = self._last_sent.get(entity_id)
-        if (
-            last is not None
-            and (stamp - last).total_seconds() < self._interval_for(entity_id, new_state)
-        ):
+        interval = self._interval_for(entity_id, new_state)
+        if last is not None and entity_id in self._trailing:
+            due = last + timedelta(seconds=interval)
+            if stamp > due:
+                # Its interval was up before this one was made, and its timer
+                # has not got to it: a busy loop, a machine that slept.
+                self._send_held(entity_id, due)
+                last = due
+        if last is not None and (stamp - last).total_seconds() < interval:
             # Deliberate. The daily quota counts every point SENT, including
             # ones deadband compression later discards server-side, so the only
             # place a reading can be saved is here.
-            if _is_meter(new_state):
-                self._hold_trailing(new_state, value, last)
-                return
-            self.stats.dropped_throttled += 1
+            self._hold_trailing(new_state, value)
             return
         # A reading of it goes out now, so one held back is older than it and
         # has nothing left to say.
@@ -864,49 +1275,76 @@ class StateForwarder:
         self._enqueue(new_state, value)
 
     @callback
-    def _hold_trailing(self, state: State, value: float, last: datetime) -> None:
-        """A meter's reading the minimum interval holds back: sent when the interval is up, if still the newest.
+    def _hold_trailing(self, state: State, value: float) -> None:
+        """A reading the interval holds back: sent when the interval is up, if still the newest.
 
-        A meter that goes quiet after a burst - the dishwasher's last kWh,
-        the water meter after a shower - would otherwise end its burst on a
-        reading the throttle dropped, and Tag Historian would put the hour's
-        end, and the hour's use, at the reading before. Only the newest held
-        reading is kept, one per meter, and it goes out at ``last +
-        min_interval`` with its own timestamp - a real value at its real time.
-        A newer reading that is not held back first lets it go.
+        An entity that goes quiet after a burst - the dishwasher's last kWh,
+        the export that stops, a door opened and closed - would otherwise end
+        its burst on a reading it was already past, for as long as it is
+        quiet. Only the newest held reading is kept, one per entity, and it
+        goes out once the interval has passed since the last one sent, with
+        its own timestamp - a real value at its real time.
         """
         entity_id = state.entity_id
+        # While its gap is being read an older reading may yet be queued, and
+        # the value sent last is not known.
+        sent_last = None if entity_id in self._unread else self._last_value.get(entity_id)
+        if sent_last is not None and history.says_nothing_new(state, value, sent_last[1]):
+            self._let_trailing_go(entity_id)
+            self.stats.dropped_throttled += 1
+            return
         if entity_id in self._trailing:
             # Replaced by a newer one before it went out: throttled after all.
             self.stats.dropped_throttled += 1
         self._trailing[entity_id] = (state, value)
-        if entity_id in self._trailing_timers:
-            return
-        due = (last + timedelta(seconds=self._min_interval) - dt_util.utcnow()).total_seconds()
+        if entity_id not in self._trailing_timers:
+            self._time_trailing(entity_id)
+
+    @callback
+    def _time_trailing(self, entity_id: str) -> None:
+        """(Re)start the timer of an entity's held reading."""
+        if (unsub := self._trailing_timers.get(entity_id)) is not None:
+            unsub()
+        interval = self._interval_for(entity_id, self._trailing[entity_id][0])
+        due = self._last_sent[entity_id] + timedelta(seconds=interval) - dt_util.utcnow()
         self._trailing_timers[entity_id] = async_call_later(
             self.hass,
-            max(0.0, due),
+            max(0.0, due.total_seconds()),
             HassJob(partial(self._send_trailing, entity_id), "tag_historian_trailing_send"),
         )
 
     @callback
     def _send_trailing(self, entity_id: str, _now: object) -> None:
-        """The interval is up: send the meter's newest held reading."""
+        """The interval is up: send the entity's newest held reading."""
         self._trailing_timers.pop(entity_id, None)
-        held = self._trailing.pop(entity_id, None)
-        if held is None or self._closed:
-            return
-        state, value = held
-        # The throttle runs from the moment it went out rather than from the
-        # reading's own time, so a meter sends at most one reading per
-        # minimum interval, trailing ones included - the rate the review
-        # screen's arithmetic promises.
-        self._last_sent[entity_id] = max(state.last_updated, dt_util.utcnow())
+        if entity_id in self._trailing and not self._closed:
+            # When it was due, not when the timer got to it: what goes out
+            # follows from the readings' own times, and the catch-up, which
+            # has only those, comes to the same.
+            interval = self._interval_for(entity_id, self._trailing[entity_id][0])
+            due = self._last_sent[entity_id] + timedelta(seconds=interval)
+            if 0 < (due - dt_util.utcnow()).total_seconds() < 1:
+                # A timer keeps another clock, and may be a moment early. A
+                # reading made in that moment still takes its place.
+                self._time_trailing(entity_id)
+                return
+            self._send_held(entity_id, due)
+
+    @callback
+    def _send_held(self, entity_id: str, due: datetime) -> None:
+        if (unsub := self._trailing_timers.pop(entity_id, None)) is not None:
+            unsub()
+        state, value = self._trailing.pop(entity_id)
+        # The throttle runs from the moment it was due rather than from the
+        # reading's own time, so an entity sends at most one reading per
+        # interval, trailing ones included - the rate the review screen's
+        # arithmetic promises.
+        self._last_sent[entity_id] = max(state.last_updated, due)
         self._enqueue(state, value)
 
     @callback
     def _let_trailing_go(self, entity_id: str) -> None:
-        """Forget a meter's held reading, counted as throttled; it never went out."""
+        """Forget an entity's held reading, counted as throttled; it never went out."""
         if (unsub := self._trailing_timers.pop(entity_id, None)) is not None:
             unsub()
         if self._trailing.pop(entity_id, None) is not None:
@@ -914,7 +1352,7 @@ class StateForwarder:
 
     @callback
     def _release_trailing(self) -> None:
-        """Stopping: every held meter reading goes into the buffer, for the last flush or the saved buffer."""
+        """Stopping: every held reading goes into the buffer, for the last flush or the saved buffer."""
         for unsub in self._trailing_timers.values():
             unsub()
         self._trailing_timers.clear()
@@ -928,6 +1366,7 @@ class StateForwarder:
         """One reading into the buffer, encoded for the tag its entity sends to."""
         entity_id = state.entity_id
         stamp = state.last_updated
+        self._note_value(entity_id, stamp.timestamp(), value)
         # The unit and the friendly name ride along on every reading, so the
         # tag in Tag Historian carries what Home Assistant shows - "Living room
         # temperature", 21.5 °C - and follows a rename here. The attribute,
@@ -949,13 +1388,25 @@ class StateForwarder:
             # ones worth keeping, and an unbounded queue is an out-of-memory
             # kill of the whole Home Assistant process rather than a lost hour
             # of history.
-            self._let_go(self._queue.popleft())
+            self._let_go(self._pop_oldest())
 
         self._queue.append(
-            Queued(entity_id, stamp.timestamp(), line, self._send_as.get(entity_id, ""))
+            Queued(
+                entity_id,
+                stamp.timestamp(),
+                line,
+                self._send_as.get(entity_id, ""),
+                self._last_sent[entity_id].timestamp(),
+                value,
+            )
         )
         self.stats.queued = self._held()
         self._schedule_flush()
+
+    def _note_value(self, entity_id: str, stamp: float, value: float) -> None:
+        """A reading was queued: its value is the one sent last, unless a newer one was."""
+        if (known := self._last_value.get(entity_id)) is None or stamp >= known[0]:
+            self._last_value[entity_id] = (stamp, value)
 
     def _count_unstorable(self, entity_id: str, state: str) -> None:
         """A state that is a value to its owner and not a number to us.
@@ -973,6 +1424,7 @@ class StateForwarder:
         contradicts the open/closed series they can already see.
         """
         self.stats.dropped_not_numeric += 1
+        self._save_within(WATERMARK_SAVE_SECONDS)
         if entity_id not in self.stats.unstorable_entities:
             if len(self.stats.unstorable_entities) < MAX_UNSTORABLE_NAMES:
                 self.stats.unstorable_entities.append(entity_id)
@@ -1001,15 +1453,49 @@ class StateForwarder:
     # The backfill: gaps read back from the recorder
     # ------------------------------------------------------------------
 
+    def _pop_oldest(self) -> Queued:
+        """Take the oldest reading out of the buffer for good."""
+        self._popped_past_hole = bool(self._segments)
+        for index, count in enumerate(self._segments):
+            if count:
+                self._segments[index] -= 1
+                self._popped_past_hole = index > 0
+                break
+        return self._queue.popleft()
+
+    @callback
+    def _tidy_segments(self) -> None:
+        """What an earlier run left is delivered: now read what came after it, before anything newer goes."""
+        if not self._drop_empty_segments():
+            return
+        self._backfill_wanted = True
+        if self._stopping:
+            self._cut_short = self._cut_short or history.recorder_ready(self.hass)
+        self._request_backfill()
+
+    def _drop_empty_segments(self) -> bool:
+        done = False
+        while self._segments and not self._segments[0] and not self._inflight_restored:
+            self._segments.popleft()
+            done = True
+        return done
+
     def _held(self) -> int:
         return len(self._queue) + len(self._backfill)
 
     def _oldest_held(self, entity_id: str) -> float | None:
-        """The timestamp of the oldest LIVE reading of this entity still in the buffer."""
-        return min(
+        """The timestamp of the oldest LIVE reading of this entity still held.
+
+        In the buffer or, when none is there, held back by the interval: that
+        one is newer than any that is.
+        """
+        oldest = min(
             (item.timestamp for item in self._queue if item.entity_id == entity_id),
             default=None,
         )
+        if oldest is None and (held := self._trailing.get(entity_id)) is not None:
+            return held[0].last_updated.timestamp()
+        return oldest
 
     def _newest_accounted(self, entity_id: str) -> float | None:
         """The newest reading of this entity answered for, read back, or on the wire from a read-back."""
@@ -1021,6 +1507,20 @@ class StateForwarder:
         if (acked := self._acked.get(entity_id)) is not None:
             candidates.append(acked)
         return max(candidates, default=None)
+
+    def _pace_after(self, entity_id: str, stamp: float) -> tuple[float, float | None]:
+        """What the interval runs from after the reading of ``stamp``, and its value if known."""
+        paces = [
+            _pace_of(item)
+            for item in [*self._backfill, *(self._inflight or [])]
+            if item.entity_id == entity_id
+        ]
+        if (acked := self._acked_pace.get(entity_id)) is not None:
+            paces.append(acked)
+        for at, went, value in paces:
+            if at == stamp:
+                return went, value
+        return _throttle_from(stamp), None
 
     def history_boundary(self, entity_id: str) -> float | None:
         """Where this forwarder's part of an entity's history begins, for the history import.
@@ -1047,23 +1547,30 @@ class StateForwarder:
             for item in [*self._queue, *self._backfill, *(self._inflight or [])]
             if item.entity_id == entity_id
         ]
-        # A meter's reading held back for its trailing send is the
-        # forwarder's to deliver as well.
+        # A reading held back for its trailing send is the forwarder's to
+        # deliver as well.
         if (held := self._trailing.get(entity_id)) is not None:
             candidates.append(held[0].last_updated.timestamp())
         if entity_id not in self._acked:
-            candidates.append(self._listening_since)
+            candidates.append(self._since.get(entity_id, self._listening_since))
         return min(candidates, default=None)
 
     def _let_go(self, item: Queued) -> None:
         """A reading the full buffer has evicted, oldest first. Counted either way."""
         self.stats.dropped_overflow += 1
-        if self._over_allowance and self._may_forfeit(item.entity_id):
+        self._save_within(WATERMARK_SAVE_SECONDS)
+        if self._over_allowance and self._may_forfeit(item):
             self._forfeit(item)
             return
+        # The pass asked for below reads what lies between two runs as well.
+        self._drop_empty_segments()
         # Not gone: the recorder still has it, and once Tag Historian answers
         # again a backfill pass reads it back.
         self._backfill_wanted = True
+        if self._stopping:
+            # A held reading released into a full buffer. The next start reads
+            # it, and what is newer must not go before then.
+            self._cut_short = self._cut_short or history.recorder_ready(self.hass)
         self._request_backfill()
 
     def _forfeit(self, item: Queued) -> None:
@@ -1086,8 +1593,8 @@ class StateForwarder:
         """
         self._acknowledge([item])
 
-    def _may_forfeit(self, entity_id: str) -> bool:
-        """Whether the watermark of this entity can move without stranding read-back readings.
+    def _may_forfeit(self, item: Queued) -> bool:
+        """Whether its entity's watermark can move over it without stranding read-back readings.
 
         Readings of it already read back from an outage - waiting, on the
         wire, or being read by a pass right now - are older than any held one.
@@ -1096,18 +1603,34 @@ class StateForwarder:
         it, would lose them with no counter moving. Such an entity's eviction
         is read back like an outage's instead; the next day's evictions, with
         that backlog delivered, are let go of.
+
+        And a stretch nobody listened through, between one run's readings and
+        the next one's, must have been read back before anything after it.
         """
-        if entity_id == self._reading_back:
+        entity_id = item.entity_id
+        if entity_id in self._unread:
+            return False
+        if (self._popped_past_hole or self._backfill_wanted) and history.recorder_ready(self.hass):
             return False
         waiting = list(self._backfill)
         if self._inflight and self._inflight_from_backfill:
             waiting.extend(self._inflight)
-        return all(item.entity_id != entity_id for item in waiting)
+        return all(other.entity_id != entity_id for other in waiting)
 
     @callback
     def _request_backfill(self) -> None:
         """Start a backfill pass, unless one is running or there is no recorder to read."""
         if self._closed or self._backfill_running or not history.recorder_ready(self.hass):
+            return
+        if self._holding or self._stopping or self._in_doubt:
+            # Not yet, or not any more: where the gap begins is what Tag
+            # Historian is about to be asked.
+            self._backfill_wanted = True
+            return
+        if self._inflight is not None and not self._inflight_from_backfill:
+            # A live batch that comes back is older than what would be read
+            # now, and would be behind it. When it has been answered for, then.
+            self._backfill_wanted = True
             return
         self._backfill_wanted = False
         self._backfill_running = True
@@ -1123,9 +1646,10 @@ class StateForwarder:
         this forwarder started listening - to the oldest live reading still
         held, or, when none is, to the moment this pass began. Inside it, the
         same rules as a live reading: numbers and the two-state words only,
-        ``unavailable`` is a gap, and the minimum interval holds - measured
-        from the acknowledged reading, and kept clear of the held one - so a
-        gap that only ever held throttled readings stays empty.
+        ``unavailable`` is a gap, and the minimum interval holds, measured
+        from the acknowledged reading - and the last one before a silence is
+        sent when it is up - so a gap that only ever held throttled readings
+        stays empty.
 
         "When none is held" ended at the moment this forwarder started
         listening, once. That is the same moment at startup, and hours or days
@@ -1144,37 +1668,175 @@ class StateForwarder:
         watermark past the part of the gap not read yet, and a restart then
         would leave that part out for good.
         """
-        began = dt_util.utcnow().timestamp()
+        todo = list(self._entity_ids)
+        self._unread = set(todo)
         try:
-            for entity_id in list(self._entity_ids):
-                if self._closed:
+            for attempt in range(RECORDER_TRIES):
+                if attempt:
+                    await self._async_recorder_pause()
+                todo = await self._async_backfill_pass(todo, attempt)
+                if not todo or self._closed:
                     break
-                # Where the gap begins: the newest reading of this entity that
-                # is answered for, or already read back and waiting to go - a
-                # second pass while the first one's readings are still held
-                # must not read them again.
-                acked = self._newest_accounted(entity_id)
-                start = acked if acked is not None else self._listening_since
-                held = self._oldest_held(entity_id)
-                end = held if held is not None else began
-                if end <= start:
-                    continue
-                self._reading_back = entity_id
-                await self._async_backfill_entity(
-                    entity_id, start, end, held is not None, throttle_from=acked
-                )
-                self._reading_back = None
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # the recorder failing must not stop the live path
-            LOGGER.exception("Tag Historian could not read the recorder to fill a gap")
+            for entity_id in [] if self._closed else todo:
+                self._give_up_gap(entity_id, counted=not self._recorder_written)
         finally:
-            self._reading_back = None
+            self._unread.clear()
             self._backfill_running = False
             self._schedule_flush()
 
         if self._backfill_wanted and not self._closed:
             self._request_backfill()
+
+    async def _async_backfill_pass(self, entity_ids: list[str], attempt: int) -> list[str]:
+        """Read each entity's gap. The ones the recorder could not be read for."""
+        if not self._recorder_written:
+            try:
+                self._recorder_written = await history.async_written(
+                    self.hass, RECORDER_WAIT_SECONDS
+                )
+            except Exception:  # the recorder failing must not stop the live path
+                LOGGER.exception("Tag Historian could not wait for the recorder")
+            if self._closed:
+                return entity_ids
+            if not self._recorder_written:
+                # Not all of any gap is there to be read yet. At the last try
+                # what is there is read, and the rest is counted.
+                if attempt < RECORDER_TRIES - 1:
+                    return entity_ids
+                self.stats.gaps_not_read += len(entity_ids)
+                self.stats.last_error = "the recorder has not written what it was handed"
+                self._save_within(LOSS_SAVE_SECONDS)
+        began = dt_util.utcnow().timestamp()
+        failed: list[str] = []
+        for entity_id in entity_ids:
+            if self._closed:
+                break
+            try:
+                await self._async_backfill_gap(entity_id, began)
+            except Exception as err:  # nor one entity's the next one's
+                if not attempt and not failed:
+                    LOGGER.exception("Tag Historian could not read the recorder to fill a gap")
+                self.stats.last_error = f"the recorder could not be read: {err}"
+                failed.append(entity_id)
+            else:
+                self._unread.discard(entity_id)
+        return failed
+
+    async def _async_recorder_pause(self) -> None:
+        waited = asyncio.Event()
+
+        @callback
+        def _due(_now: object) -> None:
+            self._unsub_recorder = None
+            waited.set()
+
+        # What other entities' gaps held goes meanwhile.
+        self._schedule_flush()
+        self._unsub_recorder = async_call_later(
+            self.hass,
+            RECORDER_RETRY_SECONDS,
+            HassJob(_due, "tag_historian_recorder_retry", cancel_on_shutdown=True),
+        )
+        await waited.wait()
+
+    def _give_up_gap(self, entity_id: str, *, counted: bool) -> None:
+        """The recorder cannot be read for it: nothing waits any longer, and it is counted."""
+        self.stats.gaps_not_read += not counted
+        self.stats.last_error = f"the recorder could not be read for {entity_id}"
+        LOGGER.warning(
+            "Tag Historian could not read the recorder for %s in %s attempts; readings it "
+            "missed may not be sent",
+            entity_id,
+            RECORDER_TRIES,
+        )
+        held = self._same_second.pop(entity_id, (0.0, 0.0, set()))[2]
+        self.stats.dropped_inflight += max(0, len(held) - 1)
+        self._end_doubtful(entity_id)
+        self._save_within(LOSS_SAVE_SECONDS)
+
+    def _end_doubtful(self, entity_id: str) -> None:
+        """The stretch nobody could say about is counted: go on from its end."""
+        self._counted.pop(entity_id, None)
+        until = self._doubtful_until.pop(entity_id, None)
+        if until is None:
+            return
+        self._acked[entity_id] = max(until, self._acked.get(entity_id, float("-inf")))
+        if not self._doubtful_until and not self._doubt_all:
+            self._doubt_until = 0.0
+            self._doubt_old = False
+        self._save_within(LOSS_SAVE_SECONDS)
+
+    async def _async_backfill_gap(self, entity_id: str, began: float) -> None:
+        await self._async_count_same_second(entity_id)
+        # Where the gap begins: the newest reading of this entity that is
+        # answered for, or already read back and waiting to go - a second pass
+        # while the first one's readings are still held must not read them
+        # again.
+        acked = self._newest_accounted(entity_id)
+        start = acked
+        if start is None:
+            start = self._since.get(entity_id, self._listening_since)
+        doubtful = self._doubtful_until.get(entity_id)
+        if doubtful is not None and self._doubt_old:
+            # Counted, not sent, and nobody knows since when: a day of it.
+            start = max(start, doubtful - RECORDER_WINDOW_HOURS * 3600)
+        held = self._oldest_held(entity_id)
+        end = held if held is not None else began
+        if end > start:
+            found = await self._async_backfill_entity(
+                entity_id, start, end, held is not None, throttle_from=acked
+            )
+            if not (found or self._closed) and acked is None and held is None:
+                # An entity that has never reported: not all of it again at
+                # every start, for as long as it never does. A whole second, as
+                # what Tag Historian says it has is, and before the end: a
+                # reading made at it is yet to come.
+                self._since[entity_id] = max(start, math.ceil(end) - 1)
+        self._end_doubtful(entity_id)
+
+    async def _async_count_same_second(self, entity_id: str) -> None:
+        """Readings made within the second of Tag Historian's newest, of which it may have only one."""
+        if entity_id not in self._same_second:
+            return
+        second, acked, held = self._same_second[entity_id]
+        source = await history.async_source(self.hass, entity_id, self._send_as.get(entity_id))
+        begin = datetime.fromtimestamp(second, UTC)
+        interval = self._interval_for(entity_id)
+        states = await history.async_states(
+            self.hass,
+            source,
+            begin - timedelta(microseconds=1),
+            begin + timedelta(seconds=1 + interval),
+        )
+        read = [
+            (state.last_updated.timestamp(), state, value)
+            for state in states
+            if (value := recorded_state_value(state.entity_id, state.state)) is not None
+        ]
+        stamps = held | {at for at, _, _ in read if acked < at < second + 1}
+        del self._same_second[entity_id]
+        missing = len(stamps) - (0 if acked >= second else 1)
+        if missing > 0 and interval >= 1:
+            # The interval held all but the first of them back. The newest of
+            # those may or may not have gone out when it was up - it had not if
+            # it only said the same again, or a newer one had taken its place
+            # by then. One that was in the buffer had.
+            first = acked if acked >= second else min(stamps)
+            newest = max(stamps)
+            values = {at: (state, value) for at, state, value in read}
+            same = newest in values and history.says_nothing_new(
+                *values[newest], values[first][1] if first in values else None
+            )
+            replaced = any(newest < at <= first + interval for at in values)
+            missing = int(bool(held - {first}) or not (same or replaced))
+        self._count_mid_write(missing)
+
+    def _count_mid_write(self, missing: int) -> None:
+        if missing <= 0:
+            return
+        self.stats.dropped_inflight += missing
+        self.stats.last_error = f"{missing} readings that may or may not have been stored"
+        self._save_within(LOSS_SAVE_SECONDS)
 
     async def _async_backfill_entity(
         self,
@@ -1183,18 +1845,30 @@ class StateForwarder:
         end: float,
         end_is_held: bool,
         throttle_from: float | None,
-    ) -> None:
+    ) -> int:
+        """Queue what the recorder has in the gap. How many readings that is.
+
+        Judged as the live path would have judged them, the trailing send of
+        a held reading included (:meth:`_hold_trailing`). One whose interval
+        is not up yet when the gap has been read is handed to the live path,
+        which sends it when it is - or drops it for a newer one.
+        """
         window = timedelta(hours=RECORDER_WINDOW_HOURS)
         cursor = datetime.fromtimestamp(start, UTC)
         stop = datetime.fromtimestamp(end, UTC)
-        # The minimum interval runs from the acknowledged reading. An entity
+        # The minimum interval runs from the acknowledged reading - from when
+        # it went out, for one that had been held back, so a reading the live
+        # path left out, and counted, is not sent after all. An entity
         # with none had nothing before its first live reading to be throttled
         # against, and neither has its first recorded one here.
-        last = throttle_from
+        last: float | None = None
+        last_value: float | None = None
+        if throttle_from is not None:
+            last, last_value = self._pace_after(entity_id, throttle_from)
         found = 0
         # A power sensor sent more often live is caught up at the same pace,
         # so a gap an outage left has the readings Loads looks for.
-        interval = self._interval_for(entity_id)
+        pace = history.Pace(self._interval_for(entity_id), last, last_value)
         # Where the recorder keeps this entity's history: its id - or, for one
         # renamed onto an id that had a history of its own while the rename
         # waits to be settled, its old id up to the rename (history.py).
@@ -1216,41 +1890,17 @@ class StateForwarder:
                 value = recorded_state_value(state.entity_id, state.state)
                 if value is None:
                     continue
-                if last is not None and stamp - last < interval:
-                    continue
-                if end_is_held and end - stamp < interval:
-                    continue
-                last = stamp
-
-                while len(self._backfill) >= BACKFILL_BATCH_SIZE and not self._closed:
-                    self._backfill_room.clear()
-                    self._schedule_flush()
-                    await self._backfill_room.wait()
+                for reading in pace.take(state, value):
+                    found += await self._async_read_back(entity_id, *reading)
                 if self._closed:
-                    return
-
-                # Into the tag a live reading of it goes to: a renamed entity's
-                # gap is part of the history its live readings carry on.
-                self._backfill.append(
-                    Queued(
-                        entity_id,
-                        stamp,
-                        encode_point(
-                            self._send_as.get(entity_id, entity_id),
-                            value,
-                            state.last_updated,
-                            state.attributes.get("unit_of_measurement"),
-                            state.attributes.get("friendly_name"),
-                            state.attributes.get("state_class"),
-                            state.attributes.get("last_reset"),
-                        ),
-                        self._send_as.get(entity_id, ""),
-                    )
-                )
-                found += 1
-                self.stats.backfilled += 1
-                self.stats.queued = self._held()
+                    return found
             cursor = window_end
+            self._schedule_flush()
+
+        if pace.last is not None and not self._closed:
+            found += await self._async_read_back_last(
+                entity_id, pace, pace.last, end if end_is_held else None
+            )
             self._schedule_flush()
 
         if found:
@@ -1259,6 +1909,89 @@ class StateForwarder:
                 found,
                 entity_id,
             )
+        return found
+
+    async def _async_read_back_last(
+        self,
+        entity_id: str,
+        pace: history.Pace,
+        last: float,
+        held: float | None,
+    ) -> int:
+        """Where the gap ends: the reading still waiting for its interval, if there is one."""
+        due = last + pace.interval
+        waiting = pace.waiting
+        up = False
+        if waiting is not None:
+            newer = held if held is not None else self._oldest_held(entity_id)
+            up = due < (newer if newer is not None else dt_util.utcnow().timestamp())
+            if not up and (newer is not None or self._stopping):
+                waiting = None  # a newer one took its place, or the next start reads it
+        # The live path goes on from here.
+        sent_at = datetime.fromtimestamp(due if up else last, UTC)
+        if (known := self._last_sent.get(entity_id)) is None or sent_at > known:
+            self._last_sent[entity_id] = sent_at
+        if waiting is None:
+            return 0
+        state, value = waiting
+        doubtful = self._doubtful_until.get(entity_id, float("-inf"))
+        if up or state.last_updated.timestamp() <= doubtful:
+            return await self._async_read_back(entity_id, state, value, due)
+        self._hold_trailing(
+            # Under its id as it is now; it may be recorded under a former one.
+            State(
+                entity_id,
+                state.state,
+                state.attributes,
+                last_changed=state.last_changed,
+                last_updated=state.last_updated,
+            ),
+            value,
+        )
+        return 0
+
+    async def _async_read_back(
+        self, entity_id: str, state: State, value: float, went: float
+    ) -> int:
+        """Queue one recorded reading, when there is room. 1 if it was, 0 if not."""
+        stamp = state.last_updated.timestamp()
+        if stamp <= self._doubtful_until.get(entity_id, float("-inf")):
+            if stamp not in self._counted.get(entity_id, ()):
+                self.stats.dropped_inflight += 1
+                self.stats.last_error = "readings from before a crash may be missing"
+            return 0
+
+        while len(self._backfill) >= BACKFILL_BATCH_SIZE and not self._closed:
+            self._backfill_room.clear()
+            self._schedule_flush()
+            await self._backfill_room.wait()
+        if self._closed:
+            return 0
+
+        self._note_value(entity_id, stamp, value)
+        # Into the tag a live reading of it goes to: a renamed entity's gap is
+        # part of the history its live readings carry on.
+        self._backfill.append(
+            Queued(
+                entity_id,
+                stamp,
+                encode_point(
+                    self._send_as.get(entity_id, entity_id),
+                    value,
+                    state.last_updated,
+                    state.attributes.get("unit_of_measurement"),
+                    state.attributes.get("friendly_name"),
+                    state.attributes.get("state_class"),
+                    state.attributes.get("last_reset"),
+                ),
+                self._send_as.get(entity_id, ""),
+                went,
+                value,
+            )
+        )
+        self.stats.backfilled += 1
+        self.stats.queued = self._held()
+        return 1
 
     # ------------------------------------------------------------------
     # The wire
@@ -1272,10 +2005,12 @@ class StateForwarder:
         reading hostage until ninety-nine more arrive; the size trigger is what
         stops a burst being sent one request per reading.
         """
-        if self._closed or self._paused or self._flushing or not self._sendable():
+        if self._closed or self._stopping or self._holding or self._paused or self._flushing:
+            return
+        if not self._sendable():
             return
 
-        if self._backfill or len(self._queue) >= BATCH_BUFFER_SIZE:
+        if self._backfill or self._in_doubt or len(self._queue) >= BATCH_BUFFER_SIZE:
             # A full buffer overtakes a pending timeout, and recorded readings
             # have waited long enough already.
             self._cancel_timer()
@@ -1289,9 +2024,14 @@ class StateForwarder:
 
     def _sendable(self) -> bool:
         """Whether there is anything the next flush may take."""
-        if self._backfill:
+        if self._backfill or self._in_doubt:
             return True
-        return bool(self._queue) and not self._backfill_running
+        return bool(self._queue) and not self._backfill_running and not self._cut_short
+
+    @property
+    def _in_doubt(self) -> bool:
+        """Whether something may have been stored already, and Tag Historian is to be asked first."""
+        return self._doubt_all or bool(self._doubt)
 
     @callback
     def _on_flush_due(self, _now: object) -> None:
@@ -1317,24 +2057,35 @@ class StateForwarder:
         with every counter still reading zero, while the README promised the
         opposite.
 
-        The batch is NOT requeued when that happens. The request may have been
+        The batch goes back to the front, IN DOUBT: the request may have been
         taken in full before the socket went, and Tag Historian does not
-        deduplicate live writes, so putting it back would risk doubling
-        readings in somebody's history. It is counted as lost and logged
-        instead - which can overstate the loss, and that is the direction this
-        project has always chosen: an overstated loss gets asked about, an
-        understated one is the silence the counters exist to prevent.
+        deduplicate live writes, so it is asked what it has before any of it
+        is sent again (:meth:`_async_settle_doubt`).
 
         Recorded readings go first, and a batch is never a mix of the two.
         """
-        if self._flushing or self._paused or not self._sendable():
+        if self._sealed or self._flushing or self._paused or self._holding:
+            return
+        if not self._sendable():
+            return
+        if self._in_doubt:
+            if self._stopping:
+                return  # saved as it is, for the next start to ask
+            self._flushing = True
+            try:
+                if not await self._async_settle_doubt():
+                    return
+            finally:
+                self._flushing = False
+            if self._closed or self._paused or self._stopping:
+                return
+        self._tidy_segments()
+        if not self._sendable():
             return
 
         source = self._backfill if self._backfill else self._queue
         self._flushing = True
-        limit = BACKFILL_BATCH_SIZE if source is self._backfill else MAX_POINTS_PER_REQUEST
-        take = min(len(source), limit)
-        batch = [source.popleft() for _ in range(take)]
+        batch = self._take(source)
         # From here until something accounts for it, this batch is the only
         # copy of those readings anywhere.
         self._inflight = batch
@@ -1368,16 +2119,32 @@ class StateForwarder:
                 return
             except TagHistorianConnectionError as err:
                 self._over_allowance = False
-                self._requeue(batch)
+                self._errors.interrupted()
+                unanswered = isinstance(err, TagHistorianUnansweredError)
+                self._requeue(batch, in_doubt=unanswered, unanswered=unanswered)
+                if unanswered:
+                    # It may be more than the connection takes in the time a
+                    # request has.
+                    self._error_limit = max(1, len(batch) // 2)
                 self.stats.last_error = str(err)
                 self._flushing = False
                 self._writes_failing()
                 self._pause(CONNECTION_RETRY_SECONDS)
                 return
+            except Exception as err:  # nothing is lost to what nobody foresaw
+                if self._log_error_now():
+                    LOGGER.exception("Tag Historian could not send %s readings", len(batch))
+                result = WriteResult(
+                    WriteOutcome.SERVER_ERROR, message=str(err) or type(err).__name__
+                )
 
             self._flushing = False
             self._handle_result(result, batch)
             self._inflight = None
+            self._inflight_restored = False
+            self._tidy_segments()
+            if self._backfill_wanted:
+                self._request_backfill()
             self.stats.queued = self._held()
             self._schedule_flush()
         finally:
@@ -1389,48 +2156,376 @@ class StateForwarder:
                 self._abandon_inflight()
                 self._flushing = False
 
+    def _take(self, source: deque[Queued]) -> list[Queued]:
+        """Take the next batch out of ``source``, and remember where it came from."""
+        restored = source is self._queue and bool(self._segments)
+        self._inflight_restored = restored
+        self._probing = False
+        if self._suspect is not None:
+            index = self._probe_index(source)
+            if index is not None:
+                item = source[index]
+                del source[index]
+                if restored:
+                    self._segments[0] -= 1
+                self._probing = True
+                return [item]
+            self._suspect = None
+            self._probed.clear()
+        limit = BACKFILL_BATCH_SIZE if source is self._backfill else MAX_POINTS_PER_REQUEST
+        if restored:
+            limit = min(limit, self._segments[0])
+        if self._error_limit is not None:
+            limit = min(limit, self._error_limit)
+        take = min(len(source), limit)
+        if restored:
+            self._segments[0] -= take
+        return [source.popleft() for _ in range(take)]
+
+    def _probe_index(self, source: deque[Queued]) -> int | None:
+        """The oldest reading of an entity not tried yet, behind the one under suspicion.
+
+        Another entity's, so that its own readings still go in order. Where
+        there is no other, the next one of the same.
+        """
+        if not source or source[0] is not self._suspect:
+            return None
+        end = self._front(source)
+        alone = {source[index].entity_id for index in range(end)} == {self._suspect.entity_id}
+        if alone:
+            # Each of them is taken to be stored once the next is, so this is
+            # not done lightly.
+            if self._error_tries < SERVER_ERROR_TRIES * SERVER_ERROR_TRIES:
+                return None
+            if end < 2 or self._suspect.entity_id in self._probed:
+                return None
+            return 1
+        for index in range(1, end):
+            entity_id = source[index].entity_id
+            if entity_id != self._suspect.entity_id and entity_id not in self._probed:
+                return index
+        return None
+
+    def _front(self, source: deque[Queued]) -> int:
+        """How many readings may be sent before something has to be read back."""
+        end = self._segments[0] if source is self._queue and self._segments else len(source)
+        return min(end, len(source))
+
     def _acknowledge(self, batch: list[Queued]) -> None:
         """Move the watermark over a batch Tag Historian has answered for, for good."""
         for item in batch:
             if item.timestamp > self._acked.get(item.entity_id, float("-inf")):
                 self._acked[item.entity_id] = item.timestamp
+                self._acked_pace[item.entity_id] = _pace_of(item)
+        if batch is self._inflight:
+            # Answered for: not on the wire any more, whatever is saved next.
+            self._inflight = None
+        self._save_within(WATERMARK_SAVE_SECONDS)
 
     def _abandon_inflight(self) -> None:
-        """Count a batch whose request never came back.
-
-        It also moves the watermark over it: the endpoint may have taken it,
-        and reading it back from the recorder later would send it twice.
-        """
+        """A batch whose request never came back: held, and in doubt."""
         batch = self._inflight or []
         self._inflight = None
         if not batch:
             return
-
-        self._acknowledge(batch)
+        if not self._closed:
+            self._requeue(batch, in_doubt=True, unanswered=True)
+            return
+        if self._inflight_saved:
+            return  # the next start asks about it
         self.stats.dropped_inflight += len(batch)
         self.stats.last_error = f"{len(batch)} readings abandoned mid-write"
         self.stats.queued = self._held()
         LOGGER.warning(
             "Tag Historian abandoned %s readings that were already being "
-            "written when the request was cut short; they are not re-sent, "
-            "because the endpoint does not deduplicate and some or all of them "
-            "may already have been stored",
+            "written when the request was cut short, and could not save them; "
+            "some or all of them may have been stored",
             len(batch),
         )
+
+    async def _async_settle_doubt(self) -> bool:
+        """Ask Tag Historian what it has, and let go of what it has already. True once settled.
+
+        Its newest reading of a tag is moved once a batch is safely taken, and
+        readings reach it oldest first per entity, so a reading no newer than
+        that has been stored and a newer one has not. A name it has no reading
+        in has stored none.
+
+        When it cannot say, nothing in doubt is sent: a loss that is counted
+        is asked about, a doubled reading in somebody's history is not. After
+        a crash that is what was read or sent up to ``_doubt_until``, counted
+        as the recorder is read (``_doubtful_until``) - never what this run
+        listened to itself. And an error is not "cannot say" for as long as it
+        may pass: the question is asked again meanwhile.
+        """
+        newest: dict[str, float | None] | None = None
+        try:
+            newest = await self._client.async_get_newest_readings()
+        except TagHistorianAuthError:
+            self.stats.last_error = "authentication failed"
+            self.entry.async_start_reauth(self.hass)
+            self._settle_errors.interrupted()
+            self._ask_again(CONNECTION_RETRY_SECONDS)
+            return False
+        except Exception as err:  # whatever it is, it is not an answer
+            self.stats.last_error = str(err) or type(err).__name__
+            if not self._cannot_say(err):
+                self._ask_again(max(CONNECTION_RETRY_SECONDS, getattr(err, "retry_after", 0)))
+                return False
+        if self._closed or self._stopping:
+            # What has been saved, or is being, is not changed any more. The
+            # next start asks.
+            return False
+
+        doubt, whole = self._doubt, self._doubt_all
+        asked = {(entity_id, sent_as or entity_id) for entity_id, (_, sent_as, _) in doubt.items()}
+        pairs: set[tuple[str, str]] = set()
+        if whole:
+            pairs = {(e, self._send_as.get(e, e)) for e in {*self._entity_ids, *self._acked}}
+            pairs |= {(item.entity_id, item.encoded_for) for item in self._queue}
+        answers = {pair: self._stored(newest, pair[1]) for pair in asked | pairs}
+        now = dt_util.utcnow().timestamp()
+        if newest is not None and not all(known for known, _ in answers.values()):
+            self._settle_failures += 1
+            if self._settle_failures < SETTLE_ATTEMPTS:
+                self._ask_again(CONNECTION_RETRY_SECONDS)
+                return False
+        if now < self._unanswered_until and any(
+            known and (at is None or at < int(doubt[entity_id][0]))
+            for (entity_id, target) in asked
+            for known, at in (answers[entity_id, target],)
+        ):
+            self._ask_again(min(CONNECTION_RETRY_SECONDS, self._unanswered_until - now))
+            return False
+
+        self._settle_failures = 0
+        self._settle_errors.reset()
+        self._doubt = {}
+        self._doubt_all = False
+        # Per entity, up to where Tag Historian has it all, and up to where
+        # nobody can say.
+        taken: dict[str, float] = {}
+        unknown: dict[str, float] = {}
+        missing = 0
+        for entity_id, (stamp, sent_as, count) in doubt.items():
+            known, at = answers[entity_id, sent_as or entity_id]
+            if not known:
+                unknown[entity_id] = stamp
+                missing += count
+            elif at is not None and int(stamp) <= at:
+                if int(stamp) <= self._acked.get(entity_id, float("-inf")):
+                    # The second of one already acknowledged: that may be the
+                    # one Tag Historian's answer is about.
+                    unknown[entity_id] = stamp
+                    missing += count
+                    continue
+                taken[entity_id] = stamp
+                if not whole:
+                    self.stats.sent += count
+
+        # The same after a crash, for what an earlier run held: per entity and
+        # tag, because one that is not selected any more is sent as it was.
+        stored = dict(taken)
+        before_stored: dict[tuple[str, str], float] = {}
+        before_unknown: dict[tuple[str, str], float] = {}
+        recorder = history.recorder_ready(self.hass)
+        for pair in pairs:
+            entity_id, target = pair
+            known, at = answers[pair]
+            selected = entity_id in self._entity_ids
+            current = target == self._send_as.get(entity_id, entity_id)
+            if not known:
+                if self._doubt_until:
+                    before_unknown[pair] = self._doubt_until
+                    if selected and current and recorder:
+                        self._doubtful_until[entity_id] = self._doubt_until
+            elif at is not None and (
+                not (selected and current)
+                or entity_id in self._acked
+                or at >= self._since.get(entity_id, float("inf"))
+            ):
+                # To the second it is sent in: all of that second.
+                before_stored[pair] = at + END_OF_SECOND
+                if selected and current:
+                    acked = self._acked.get(entity_id, float("-inf"))
+                    self._same_second[entity_id] = (at, acked, set())
+                if current:
+                    stored[entity_id] = max(
+                        stored.get(entity_id, float("-inf")), before_stored[pair]
+                    )
+
+        suspect = self._suspect
+        if (
+            suspect is not None
+            and suspect.entity_id in doubt
+            and suspect.timestamp < taken.get(suspect.entity_id, float("-inf"))
+        ):
+            # The next of its entity was tried, and is there. This one is not.
+            self.stats.dropped_quota += 1
+            self._suspect = None
+            self._probed.clear()
+
+        missing += self._let_go_up_to(
+            taken, unknown, before_stored, before_unknown, counted=doubt
+        )
+        for entity_id, stamp in stored.items():
+            if stamp > self._acked.get(entity_id, float("-inf")):
+                self._acked[entity_id] = stamp
+        for entity_id, (stamp, _sent_as, _count) in doubt.items():
+            if entity_id in unknown and stamp > self._acked.get(entity_id, float("-inf")):
+                self._acked[entity_id] = stamp
+        if not recorder:
+            for at, acked, held in self._same_second.values():
+                self._count_mid_write(len(held) - (0 if acked >= at else 1))
+            self._same_second.clear()
+        if not self._doubtful_until:
+            self._doubt_until = 0.0
+            self._doubt_old = False
+        if missing:
+            self._count_mid_write(missing)
+            LOGGER.warning(
+                "Tag Historian could not say whether %s readings were stored before the "
+                "connection or Home Assistant went away; they are not sent again",
+                missing,
+            )
+        self.stats.queued = self._held()
+        self._save_within(LOSS_SAVE_SECONDS)
+        self._tidy_segments()
+        # Now it is known where a gap begins.
+        if self._backfill_wanted:
+            self._request_backfill()
+        return True
+
+    def _ask_again(self, seconds: float) -> None:
+        if self._stopping:
+            return
+        self._writes_failing()
+        self._pause(seconds)
+
+    def _cannot_say(self, err: Exception) -> bool:
+        """Whether what Tag Historian answers about what it has is not going to become an answer."""
+        if isinstance(err, TagHistorianError):
+            refused = isinstance(err, TagHistorianPermissionError)
+            if not refused and not isinstance(err, TagHistorianAnsweredError):
+                self._settle_errors.interrupted()
+                self._errors.interrupted()
+                return False
+            # Errors everywhere are one outage, whatever was asked.
+            self._errors.error()
+            limit = SETTLE_REFUSED_SECONDS if refused else SERVER_ERROR_GIVE_UP_SECONDS
+            now = dt_util.utcnow()
+            if self._unavailable_since is None:
+                self._unavailable_since = now
+            if self._settle_errors.error() < limit:
+                self._repairs.async_maybe_raise_unavailable_issue(
+                    self.hass, self.entry, (now - self._unavailable_since).total_seconds()
+                )
+                return False
+            # The write path does not count the same day once more.
+            self._errors.reset()
+            return True
+        self._settle_failures += 1
+        return self._settle_failures >= SETTLE_ATTEMPTS
+
+    def _stored(
+        self, newest: dict[str, float | None] | None, sent_as: str
+    ) -> tuple[bool, float | None]:
+        """(whether Tag Historian can say, its newest reading of that entity's tag if it has any)."""
+        if newest is None:
+            return False, None
+        name = tag_name_for_entity(sent_as)
+        if name not in newest:
+            return True, None
+        at = newest[name]
+        # A reading from the future is not one of ours, and says nothing.
+        if at is None or at > dt_util.utcnow().timestamp() + 60:
+            return False, None
+        return True, at
+
+    def _let_go_up_to(
+        self,
+        stored: dict[str, float],
+        unknown: dict[str, float],
+        before_stored: dict[tuple[str, str], float],
+        before_unknown: dict[tuple[str, str], float],
+        counted: dict[str, tuple[float, str, int]],
+    ) -> int:
+        """Take what is settled out of the buffers. How many of them nobody can say about.
+
+        Not the ones ``counted`` already knows of. The two ``before`` are about
+        what an earlier run held, and only that.
+        """
+        never = float("-inf")
+        lost = 0
+
+        def settled(item: Queued, *, restored: bool) -> bool:
+            nonlocal lost
+            stamp, entity_id = item.timestamp, item.entity_id
+            if stamp <= stored.get(entity_id, never):
+                return True
+            if restored and stamp <= before_stored.get((entity_id, item.encoded_for), never):
+                if (same := self._same_second.get(entity_id)) is not None and (
+                    stamp >= same[0] and stamp > same[1]
+                ):
+                    same[2].add(stamp)
+                return True
+            known_of = stamp <= counted.get(entity_id, (never,))[0]
+            if stamp <= unknown.get(entity_id, never):
+                lost += not known_of
+                return True
+            if restored and stamp <= before_unknown.get((entity_id, item.encoded_for), never):
+                lost += not known_of
+                # The recorder may have it too; it is counted once.
+                self._counted.setdefault(entity_id, set()).add(stamp)
+                return True
+            return False
+
+        kept: list[Queued] = []
+        restored = sum(self._segments)
+        bounds: list[int] = []
+        total = 0
+        for count in self._segments:
+            total += count
+            bounds.append(total)
+        left = [0] * len(bounds)
+        for index, item in enumerate(self._queue):
+            if settled(item, restored=index < restored):
+                continue
+            kept.append(item)
+            if index < restored:
+                left[next(n for n, bound in enumerate(bounds) if index < bound)] += 1
+        self._queue = deque(kept)
+        self._segments = deque(left)
+        lost_before = lost
+        self._backfill = deque(
+            item for item in self._backfill if not settled(item, restored=False)
+        )
+        lost = lost_before  # the recorder has these, and counts them itself
+        for entity_id in [e for e in self._counted if e not in self._doubtful_until]:
+            del self._counted[entity_id]
+        self._backfill_room.set()
+        return lost
 
     @callback
     def _writes_failing(self) -> None:
         """Writes stopped going through: the watermark on disk is exact from here."""
-        if self._sending_ok:
-            self._sending_ok = False
+        if not self._sending_ok:
+            return
+        self._sending_ok = False
+        # A connection that comes and goes is not written down every time. The
+        # file then says that more may have been sent than was, not less.
+        if dt_util.utcnow().timestamp() - self._state_saved_at >= WATERMARK_SAVE_SECONDS:
             self._save_soon()
+        else:
+            self._save_within(WATERMARK_SAVE_SECONDS)
 
     @callback
     def _writes_going_through(self) -> None:
         """Writes are going through again: say so on disk, and fill any gap still open."""
         if not self._sending_ok:
             self._sending_ok = True
-            self._save_soon()
+            if not self._disk_sending_ok:
+                self._save_soon()
         if self._backfill_wanted:
             self._request_backfill()
 
@@ -1439,7 +2534,16 @@ class StateForwarder:
         # allowance is spent" makes an eviction a reading over the allowance.
         # Any other answer - a delivery, an outage, a busy buffer - makes it one
         # to read back.
+        if result.outcome is not WriteOutcome.SERVER_ERROR:
+            self._errors.interrupted()
         self._over_allowance = result.outcome is WriteOutcome.DAILY_QUOTA
+
+        if result.outcome is WriteOutcome.SERVER_ERROR:
+            self._handle_server_error(batch, result.message)
+            return
+
+        if result.outcome in (WriteOutcome.OK, WriteOutcome.PARTIAL_TAG_QUOTA):
+            self._server_answered()
 
         if result.outcome is WriteOutcome.OK:
             self._acknowledge(batch)
@@ -1540,14 +2644,153 @@ class StateForwarder:
         self.stats.dropped_quota += len(batch)
         self.stats.last_error = result.message
 
-    def _requeue(self, batch: list[Queued]) -> None:
+    def _handle_server_error(self, batch: list[Queued], message: str) -> None:
+        """An error of Tag Historian's own, or something nobody foresaw: nothing is dropped for it.
+
+        Sent again as it is, a batch with one reading in it that cannot be
+        taken would be at the front for good. So it is halved until it goes
+        through or is one reading; and that one is not let go of before
+        another entity's has been taken meanwhile, which tells a reading that
+        cannot be taken from a Tag Historian that takes none. The latter is
+        waited out, for SERVER_ERROR_GIVE_UP_SECONDS.
+        """
+        now = dt_util.utcnow()
+        nothing_else_for = self._errors.error()
+        if self._log_error_now():
+            LOGGER.error(
+                "Tag Historian answered a write with an error of its own (%s); the readings are "
+                "held and sent again",
+                message,
+            )
+        if self._errors_since is None:
+            self._errors_since = now.timestamp()
+            self._error_batch = len(batch)
+        if self._unavailable_since is None:
+            self._unavailable_since = now
+        self.stats.last_error = message
+        probing = self._probing
+        self._requeue(batch, in_doubt=True)
+        if self._closed:
+            return
+        self._writes_failing()
+
+        source = self._backfill if self._inflight_from_backfill else self._queue
+        if nothing_else_for >= SERVER_ERROR_GIVE_UP_SECONDS:
+            count = min(self._error_batch, len(source))
+            for _ in range(count):
+                self._refuse(source)
+            LOGGER.error(
+                "Tag Historian has answered every write with an error for %s hours; "
+                "%s readings are let go of",
+                SERVER_ERROR_GIVE_UP_SECONDS // 3600,
+                count,
+            )
+            self._forget_errors()
+        elif probing:
+            self._probed.add(batch[0].entity_id)
+        elif len(batch) > 1:
+            self._error_limit = len(batch) // 2
+            self._error_tries = 0
+        else:
+            self._error_limit = 1
+            if batch[0] is not self._last_failed:
+                self._last_failed = batch[0]
+                self._error_tries = 0
+                self._error_proofs = 0
+            self._error_tries += 1
+            if source and source[0] is batch[0]:
+                end = self._front(source)
+                alone = {source[index].entity_id for index in range(end)} == {batch[0].entity_id}
+                if alone and self._error_tries >= SERVER_ERROR_LONE_TRIES and self._held() > end:
+                    LOGGER.error(
+                        "Tag Historian has answered a reading of %s with an error %s times; "
+                        "it is let go of",
+                        batch[0].entity_id,
+                        self._error_tries,
+                    )
+                    self._refuse(source)
+                    self._suspect = None
+                elif not alone or self._error_tries >= SERVER_ERROR_TRIES * SERVER_ERROR_TRIES:
+                    self._suspect = batch[0]
+        self._repairs.async_maybe_raise_unavailable_issue(
+            self.hass, self.entry, (now - self._unavailable_since).total_seconds()
+        )
+        # Quickly only while others are being taken in between.
+        failing = now.timestamp() - (self._errors_since or now.timestamp())
+        quick = self._error_answered and failing < CONNECTION_RETRY_SECONDS
+        self._pause(1 if quick else CONNECTION_RETRY_SECONDS)
+
+    def _server_answered(self) -> None:
+        """A batch was taken: what failed before it is not Tag Historian taking nothing."""
+        self._errors.reset()
+        if self._error_limit is None and self._errors_since is None:
+            return
+        self._errors_since = None
+        self._error_answered = True
+        if self._probing and self._suspect is not None:
+            source = self._backfill if self._inflight_from_backfill else self._queue
+            # The next of its own entity is tried once: Tag Historian's newest
+            # reading is past this one now, so its answer about it would be.
+            alone = self._inflight is not None and any(
+                item.entity_id == self._suspect.entity_id for item in self._inflight
+            )
+            self._error_proofs += SERVER_ERROR_TRIES if alone else 1
+            if self._error_proofs < SERVER_ERROR_TRIES:
+                self._suspect = None
+                self._probed.clear()
+                return
+            if source and source[0] is self._suspect:
+                LOGGER.error(
+                    "Tag Historian answers one reading of %s with an error every time; "
+                    "it is let go of",
+                    self._suspect.entity_id,
+                )
+                self._refuse(source)
+            self._suspect = None
+            self._probed.clear()
+            return
+        if self._error_limit is not None:
+            self._error_limit *= 2
+            if self._error_limit >= MAX_POINTS_PER_REQUEST:
+                self._forget_errors()
+
+    def _refuse(self, source: deque[Queued]) -> None:
+        """Let go of the reading at the front: Tag Historian cannot take it."""
+        item = self._pop_oldest() if source is self._queue else source.popleft()
+        self._acknowledge([item])
+        self._doubt.pop(item.entity_id, None)
+        self.stats.dropped_quota += 1
+
+    def _log_error_now(self) -> bool:
+        """Whether an error is to be in the log: the first, and now and then while it goes on."""
+        now = dt_util.utcnow().timestamp()
+        if now - self._error_logged_at < ERROR_LOG_SECONDS:
+            return False
+        self._error_logged_at = now
+        return True
+
+    def _forget_errors(self) -> None:
+        if self._error_answered:
+            LOGGER.info("Tag Historian takes readings again")
+        self._errors.reset()
+        self._errors_since = None
+        self._error_limit = None
+        self._error_batch = 0
+        self._error_tries = 0
+        self._error_proofs = 0
+        self._last_failed = None
+        self._error_answered = False
+        self._suspect = None
+        self._probed.clear()
+
+    def _requeue(
+        self, batch: list[Queued], *, in_doubt: bool = False, unanswered: bool = False
+    ) -> None:
         """Put an unsent batch back at the FRONT of where it came from, preserving order.
 
-        Only ever called where the API gave a definite answer that the batch
-        was NOT taken - a 401, a socket error or a gateway's 502 or 504, a
-        429, a 503. That is the whole
-        difference from :meth:`_abandon_inflight`, which handles the case where
-        there is no answer at all.
+        ``in_doubt`` where it may have been taken all the same: a timeout, a
+        connection that broke off, an error of Tag Historian's own.
+        ``unanswered`` where it may even be on its way there still.
         """
         # Back in the buffer, so the in-flight guard has nothing left to count.
         self._inflight = None
@@ -1557,19 +2800,33 @@ class StateForwarder:
             # saved. A write that took longer than the wait and then came back
             # with "not taken, try again" is asking to be put into a queue
             # nobody will ever drain, which is the silent loss with an extra
-            # step in it. It was saved as acknowledged, so it is not read back
-            # from the recorder either: counted, as lost.
-            self._count_shutdown_loss(len(batch))
+            # extra step in it. Unless the buffer was saved with this batch in
+            # it: then the next start asks about it.
+            if not self._inflight_saved:
+                self._count_shutdown_loss(len(batch))
             return
 
-        if self._inflight_from_backfill:
-            self._backfill.extendleft(reversed(batch))
+        if in_doubt:
+            self._doubt.update(_in_doubt(batch))
+        if unanswered:
+            self._unanswered_until = dt_util.utcnow().timestamp() + UNANSWERED_SETTLE_SECONDS
+        source = self._backfill if self._inflight_from_backfill else self._queue
+        if self._probing and source and source[0] is self._suspect:
+            source.insert(1, batch[0])
+        else:
+            source.extendleft(reversed(batch))
+        self._probing = False
+        if self._inflight_restored and self._segments:
+            self._segments[0] += len(batch)
+        self._inflight_restored = False
+        if source is self._backfill:
             self.stats.queued = self._held()
             return
 
-        self._queue.extendleft(reversed(batch))
         while len(self._queue) > MAX_QUEUE_LENGTH:
-            self._let_go(self._queue.popleft())
+            self._let_go(self._pop_oldest())
+        if self._backfill_wanted:
+            self._request_backfill()
         self.stats.queued = self._held()
 
     @callback

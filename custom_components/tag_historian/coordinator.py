@@ -9,6 +9,7 @@ repair issues quote back at them.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import timedelta
 
 from homeassistant.config_entries import ConfigEntry
@@ -18,11 +19,17 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .api import (
     QuotaSnapshot,
+    TagHistorianAnsweredError,
     TagHistorianAuthError,
     TagHistorianClient,
     TagHistorianError,
 )
-from .const import DOMAIN, LOGGER, QUOTA_UPDATE_INTERVAL_MINUTES
+from .const import (
+    DOMAIN,
+    LOGGER,
+    QUOTA_FIRST_ANSWER_SECONDS,
+    QUOTA_UPDATE_INTERVAL_MINUTES,
+)
 
 
 class QuotaCoordinator(DataUpdateCoordinator[QuotaSnapshot]):
@@ -45,21 +52,34 @@ class QuotaCoordinator(DataUpdateCoordinator[QuotaSnapshot]):
             LOGGER,
             name=DOMAIN,
             config_entry=entry,
-            update_interval=timedelta(minutes=QUOTA_UPDATE_INTERVAL_MINUTES),
+            # Until the first answer more often than that: the forwarder
+            # starts sending with it (__init__.py).
+            update_interval=timedelta(seconds=QUOTA_FIRST_ANSWER_SECONDS),
             # The snapshot is a frozen dataclass, so equality is by value:
             # an unchanged quota does not wake every listener.
             always_update=False,
         )
         self._client = client
+        # Called with every failure to read it: a coordinator's listeners hear
+        # of the first of several only.
+        self.on_failure: Callable[[TagHistorianError], None] | None = None
 
     async def _async_update_data(self) -> QuotaSnapshot:
         try:
-            return await self._client.async_get_quota()
+            quota = await self._client.async_get_quota()
         except TagHistorianAuthError as err:
             # Stops the poll and hands the entry to Home Assistant's own reauth
             # flow, which is the only screen that can actually take a new key.
             raise ConfigEntryAuthFailed(
                 "Tag Historian rejected the API key"
             ) from err
-        except TagHistorianError as err:
+        except Exception as error:
+            err = error
+            if not isinstance(err, TagHistorianError):
+                # An answer, if not one that has the numbers in it.
+                err = TagHistorianAnsweredError(f"the answer is not a quota: {error!r}")
+            if self.on_failure is not None:
+                self.on_failure(err)
             raise UpdateFailed(f"Could not read quota: {err}") from err
+        self.update_interval = timedelta(minutes=QUOTA_UPDATE_INTERVAL_MINUTES)
+        return quota
