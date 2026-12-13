@@ -611,13 +611,13 @@ years in Tag Historian". Nothing is done until you answer it.
   nothing read back, and the card says so.
 
   The answer needs the entry to be running. During a reload it waits, up to
-  half a minute; for an entry that was disabled while Home Assistant was
-  running, or is waiting for a new key, it changes nothing and says so, and
-  the card stays. An entry that was disabled already when Home Assistant
-  started is not loaded at all, and Home Assistant shows a plain confirmation
-  of its own in place of the two choices: confirming it changes nothing and
-  removes the card, and the card comes back when you enable the entry, if the
-  replacement is still found.
+  half a minute; for an entry that is disabled, or is waiting for a new key,
+  it changes nothing and says so, and the card stays. One case differs: if no
+  Tag Historian entry was enabled when Home Assistant started, the
+  integration is not loaded at all, and Home Assistant shows a confirmation
+  in place of the two choices. Confirming it changes nothing and removes the
+  card, and the card comes back a few minutes after you enable the entry, if
+  the replacement is still found.
 - **No, they are two devices** changes nothing, and you are not asked about
   those two again.
 - **Ignore** is Home Assistant's own, and it keeps it, until you stop sending

@@ -214,6 +214,10 @@
               "merge_tags": "Slå ihop dem till en historik",
               "keep_apart": "Håll isär dem"
             }
+          },
+          "confirm": {
+            "title": "Tag Historian körs inte",
+            "description": "Home Assistant startade utan någon aktiverad Tag Historian-post, så integrationen körs inte och det här kan inte besvaras nu. Skicka, så ändras ingenting och kortet tas bort. Aktivera posten, så tas namnbytet upp igen."
           }
         },
         "abort": {
@@ -258,6 +262,10 @@
               "keep_years": "Ja, den är utbytt: behåll dess år",
               "not_replaced": "Nej, det är två enheter"
             }
+          },
+          "confirm": {
+            "title": "Tag Historian körs inte",
+            "description": "Home Assistant startade utan någon aktiverad Tag Historian-post, så integrationen körs inte och det här kan inte besvaras nu. Skicka, så ändras ingenting och kortet tas bort. Det kommer tillbaka några minuter efter att du har aktiverat posten, om utbytet fortfarande hittas."
           }
         },
         "abort": {

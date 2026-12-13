@@ -214,6 +214,10 @@
               "merge_tags": "Unirlos en un solo historial",
               "keep_apart": "Mantenerlos separados"
             }
+          },
+          "confirm": {
+            "title": "Tag Historian no está en marcha",
+            "description": "Home Assistant arrancó sin ninguna entrada de Tag Historian habilitada, así que la integración no está en marcha y esto no se puede responder ahora. Envía, y no se cambia nada y esta tarjeta se quita. Habilita la entrada y el cambio de nombre se retoma."
           }
         },
         "abort": {
@@ -258,6 +262,10 @@
               "keep_years": "Sí, se ha sustituido: conservar sus años",
               "not_replaced": "No, son dos dispositivos"
             }
+          },
+          "confirm": {
+            "title": "Tag Historian no está en marcha",
+            "description": "Home Assistant arrancó sin ninguna entrada de Tag Historian habilitada, así que la integración no está en marcha y esto no se puede responder ahora. Envía, y no se cambia nada y esta tarjeta se quita. Vuelve unos minutos después de que habilites la entrada, si la sustitución se sigue encontrando."
           }
         },
         "abort": {

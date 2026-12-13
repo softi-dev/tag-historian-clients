@@ -214,6 +214,10 @@
               "merge_tags": "Unir as duas em um só histórico",
               "keep_apart": "Manter separadas"
             }
+          },
+          "confirm": {
+            "title": "O Tag Historian não está em execução",
+            "description": "O Home Assistant iniciou sem nenhuma entrada do Tag Historian ativada, então a integração não está em execução e isto não pode ser respondido agora. Envie, e nada é alterado e este cartão é removido. Ative a entrada, e a renomeação é retomada."
           }
         },
         "abort": {
@@ -258,6 +262,10 @@
               "keep_years": "Sim, foi substituída: manter os anos dela",
               "not_replaced": "Não, são dois dispositivos"
             }
+          },
+          "confirm": {
+            "title": "O Tag Historian não está em execução",
+            "description": "O Home Assistant iniciou sem nenhuma entrada do Tag Historian ativada, então a integração não está em execução e isto não pode ser respondido agora. Envie, e nada é alterado e este cartão é removido. Ele volta alguns minutos depois que você ativar a entrada, se a substituição ainda for encontrada."
           }
         },
         "abort": {

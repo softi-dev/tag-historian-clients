@@ -33,7 +33,10 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.setup import async_setup_component
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+)
 
 from custom_components.tag_historian import repairs
 from custom_components.tag_historian.api import (
@@ -49,6 +52,7 @@ from custom_components.tag_historian.const import (
     ISSUE_BRING_YEARS,
     ISSUE_ENTITY_RENAMED,
     ISSUE_TAG_QUOTA,
+    REPLACEMENT_FIRST_SCAN_SECONDS,
 )
 from custom_components.tag_historian.renames import renamed_issue_id
 from custom_components.tag_historian.replacements import ISSUE_ENTITY_REPLACED
@@ -101,20 +105,13 @@ async def repairs_page(hass: HomeAssistant) -> None:
     assert await async_setup_component(hass, "repairs", {})
 
 
-async def open_card(
-    hass: HomeAssistant, issue: ir.IssueEntry, *, its_own: bool = True
-) -> dict[str, Any]:
-    """Press the card on the Repairs page.
-
-    ``its_own`` is whether the dialog is this integration's, with words of
-    its own to find; the other is Home Assistant's plain confirmation.
-    """
+async def open_card(hass: HomeAssistant, issue: ir.IssueEntry) -> dict[str, Any]:
+    """Press the card on the Repairs page."""
     assert issue.is_fixable
     result = await hass.data["repairs"]["flow_manager"].async_init(
         DOMAIN, data={"issue_id": issue.issue_id}
     )
-    if its_own:
-        _the_words_are_there(issue, result)
+    _the_words_are_there(issue, result)
     return result
 
 
@@ -123,15 +120,12 @@ async def answer(
     issue: ir.IssueEntry,
     shown: dict[str, Any],
     user_input: dict[str, Any],
-    *,
-    its_own: bool = True,
 ) -> dict[str, Any]:
     """Press a choice of a menu, or Submit on a form."""
     result = await hass.data["repairs"]["flow_manager"].async_configure(
         shown["flow_id"], user_input
     )
-    if its_own:
-        _the_words_are_there(issue, result)
+    _the_words_are_there(issue, result)
     return result
 
 
@@ -165,6 +159,11 @@ def _the_words_are_there(issue: ir.IssueEntry, result: dict[str, Any]) -> None:
             assert result["type"] is FlowResultType.FORM
             fields = {str(key) for key in result["data_schema"].schema}
             assert fields <= set(step.get("data", {})), where
+            assert step["description"], f"{where}.step.{result['step_id']}.description"
+            # A form's text may name what the card itself names: the tag limit
+            # card's does, and Home Assistant's confirmation is handed them.
+            named = given | set(issue.translation_placeholders or {})
+            assert set(_PLACEHOLDER_RE.findall(step["description"])) <= named, where
 
 
 def issue_of(hass: HomeAssistant, issue_id: str) -> ir.IssueEntry | None:
@@ -564,11 +563,12 @@ async def test_a_card_of_an_entry_disabled_before_the_start_is_home_assistants_o
 ) -> None:
     """README, "A device was replaced": what the card is when the integration was never loaded.
 
-    The card is kept across a restart (it is persistent). An entry that was
-    disabled already when Home Assistant started is not set up, so nothing of
-    the integration is loaded, and Home Assistant shows its own confirmation
-    in place of the two choices. Confirming it changes nothing and removes
-    the card; enabled again, the entry finds the pair and raises it anew.
+    The card is kept across a restart (it is persistent). When no entry was
+    enabled as Home Assistant started, none is set up, so nothing of the
+    integration is loaded, and Home Assistant shows its own confirmation in
+    place of the two choices - under the card's own "confirm" words.
+    Confirming it changes nothing and removes the card; enabled again, the
+    entry finds the pair at its first look, minutes later, and raises it anew.
     """
     old = replaced.register(hass, "old_meter")
     entry = replaced.make_entry(hass, [old])
@@ -595,12 +595,12 @@ async def test_a_card_of_an_entry_disabled_before_the_start_is_home_assistants_o
         # start with its only entry disabled it is not.
         hass.config.components.remove(DOMAIN)
 
-        form = await open_card(hass, issue, its_own=False)
+        form = await open_card(hass, issue)
         assert form["type"] is FlowResultType.FORM
         assert form["step_id"] == "confirm"
         assert not form["data_schema"].schema, "nothing to choose: a plain confirmation"
 
-        result = await answer(hass, issue, form, {}, its_own=False)
+        result = await answer(hass, issue, form, {})
         await hass.async_block_till_done(wait_background_tasks=True)
 
         assert result["type"] is FlowResultType.CREATE_ENTRY
@@ -609,16 +609,125 @@ async def test_a_card_of_an_entry_disabled_before_the_start_is_home_assistants_o
         assert entry.options[CONF_ENTITIES] == [old], "confirming changed nothing"
         assert replaced.card(hass, entry, old, new) is None, "and the card is gone"
 
-        # Enabled again, the pair is still one, and the card comes back.
+        # Enabled again, the pair is still one, and the card comes back: not
+        # at once, but when the entry first looks.
         await hass.config_entries.async_set_disabled_by(entry.entry_id, None)
         await hass.async_block_till_done()
         assert entry.state is ConfigEntryState.LOADED
-        await replaced.watch(hass, entry).async_scan()
+        assert replaced.card(hass, entry, old, new) is None, "not before the first look"
+        freezer.tick(timedelta(seconds=REPLACEMENT_FIRST_SCAN_SECONDS + 1))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done(wait_background_tasks=True)
         again = replaced.card(hass, entry, old, new)
         assert again is not None
         menu = await open_card(hass, again)
         assert menu["type"] is FlowResultType.MENU
         assert menu["menu_options"] == ["keep_years", "not_replaced"]
+
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_a_disabled_entrys_card_is_the_integrations_own_while_another_entry_runs(
+    hass: HomeAssistant, client, freezer
+) -> None:
+    """README, "A device was replaced": Home Assistant's confirmation is per integration, not per entry.
+
+    The same start as above, with a second account that is enabled: that one
+    is set up, so the integration is loaded, and the disabled entry's card
+    opens on its own two choices. Yes changes nothing and says so, and the
+    card stays.
+    """
+    old = replaced.register(hass, "old_meter")
+    entry = replaced.make_entry(hass, [old])
+    other = MockConfigEntry(
+        domain=DOMAIN,
+        title="Another account",
+        data=dict(entry.data),
+        options={**entry.options, CONF_ENTITIES: []},
+        unique_id="99999999-2222-3333-4444-555555555555",
+    )
+    other.add_to_hass(hass)
+    with (
+        patch(replaced.CLIENT_PATHS[0], return_value=client),
+        patch(replaced.CLIENT_PATHS[1], return_value=client),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert other.state is ConfigEntryState.LOADED
+        await replaced.watch(hass, entry).async_scan()
+        replaced.remove(hass, old)
+        freezer.tick(timedelta(hours=1))
+        new = replaced.register(hass, "new_meter")
+        await replaced.watch(hass, entry).async_scan()
+        issue = replaced.card(hass, entry, old, new)
+        assert issue is not None
+
+        # The restart with one entry disabled: neither is set up, and then
+        # the enabled one is, which loads the integration.
+        await hass.config_entries.async_set_disabled_by(entry.entry_id, ConfigEntryDisabler.USER)
+        assert await hass.config_entries.async_unload(other.entry_id)
+        await hass.async_block_till_done()
+        hass.config.components.remove(DOMAIN)
+        assert await hass.config_entries.async_setup(other.entry_id)
+        await hass.async_block_till_done()
+        assert DOMAIN in hass.config.components
+        assert entry.state is ConfigEntryState.NOT_LOADED
+
+        menu = await open_card(hass, issue)
+        assert menu["type"] is FlowResultType.MENU
+        assert menu["menu_options"] == ["keep_years", "not_replaced"]
+        result = await choose(hass, issue, menu, "keep_years")
+
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "not_loaded"
+        client.async_rename_tag.assert_not_awaited()
+        assert entry.options[CONF_ENTITIES] == [old]
+        assert replaced.card(hass, entry, old, new) is not None, "the card stays"
+
+        assert await hass.config_entries.async_unload(other.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_a_renamed_card_of_an_entry_disabled_before_the_start_is_confirmed_and_comes_back(
+    hass: HomeAssistant, client
+) -> None:
+    """The renamed card is kept across a restart too, and gets the same confirmation."""
+    old_name = renamed.register(hass, "energy_2")
+    entry = renamed.make_entry(hass, [old_name])
+    with (
+        patch(renamed.CLIENT_PATHS[0], return_value=client),
+        patch(renamed.CLIENT_PATHS[1], return_value=client),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        await renamed.rename(hass, old_name, "sensor.energy")
+        issue = issue_of(hass, renamed_issue_id(entry, "sensor.energy"))
+        assert issue is not None and issue.is_persistent
+        await hass.config_entries.async_set_disabled_by(entry.entry_id, ConfigEntryDisabler.USER)
+        await hass.async_block_till_done()
+        assert issue_of(hass, issue.issue_id) is not None, "disabling keeps the card"
+        hass.config.components.remove(DOMAIN)
+
+        form = await open_card(hass, issue)
+        assert form["type"] is FlowResultType.FORM
+        assert form["step_id"] == "confirm"
+        result = await answer(hass, issue, form, {})
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        client.async_rename_tag.assert_not_awaited()
+        assert entry.options[CONF_SEND_AS] == {"sensor.energy": "sensor.energy_2"}
+        assert issue_of(hass, issue.issue_id) is None
+
+        # Enabled again, the rename is still waiting, and its card is raised anew.
+        await hass.config_entries.async_set_disabled_by(entry.entry_id, None)
+        await renamed.settle(hass)
+        again = issue_of(hass, issue.issue_id)
+        assert again is not None
+        menu = await open_card(hass, again)
+        assert menu["type"] is FlowResultType.MENU
+        assert menu["menu_options"] == ["rename_tag", "new_tag"]
 
         assert await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()

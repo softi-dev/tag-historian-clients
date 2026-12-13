@@ -214,6 +214,10 @@
               "merge_tags": "Merge them into one history",
               "keep_apart": "Keep them apart"
             }
+          },
+          "confirm": {
+            "title": "Tag Historian is not running",
+            "description": "Home Assistant started with no Tag Historian entry enabled, so the integration is not running and this cannot be answered now. Submit, and nothing is changed and this card is removed. Enable the entry, and the rename is taken up again."
           }
         },
         "abort": {
@@ -258,6 +262,10 @@
               "keep_years": "Yes, it was replaced: keep its years",
               "not_replaced": "No, they are two devices"
             }
+          },
+          "confirm": {
+            "title": "Tag Historian is not running",
+            "description": "Home Assistant started with no Tag Historian entry enabled, so the integration is not running and this cannot be answered now. Submit, and nothing is changed and this card is removed. It comes back a few minutes after you enable the entry, if the replacement is still found."
           }
         },
         "abort": {

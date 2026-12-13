@@ -214,6 +214,10 @@
               "merge_tags": "Les fusionner en un seul historique",
               "keep_apart": "Les garder séparés"
             }
+          },
+          "confirm": {
+            "title": "Tag Historian ne tourne pas",
+            "description": "Home Assistant a démarré sans aucune entrée Tag Historian activée : l’intégration ne tourne donc pas et il n’est pas possible de répondre pour l’instant. Validez : rien n’est modifié et cette carte est retirée. Activez l’entrée, et le renommage est repris."
           }
         },
         "abort": {
@@ -258,6 +262,10 @@
               "keep_years": "Oui, elle a été remplacée : garder ses années",
               "not_replaced": "Non, ce sont deux appareils"
             }
+          },
+          "confirm": {
+            "title": "Tag Historian ne tourne pas",
+            "description": "Home Assistant a démarré sans aucune entrée Tag Historian activée : l’intégration ne tourne donc pas et il n’est pas possible de répondre pour l’instant. Validez : rien n’est modifié et cette carte est retirée. Elle revient quelques minutes après l’activation de l’entrée, si le remplacement est toujours constaté."
           }
         },
         "abort": {

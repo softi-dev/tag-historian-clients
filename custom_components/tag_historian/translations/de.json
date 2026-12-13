@@ -214,6 +214,10 @@
               "merge_tags": "Zu einer Historie zusammenführen",
               "keep_apart": "Getrennt lassen"
             }
+          },
+          "confirm": {
+            "title": "Tag Historian läuft nicht",
+            "description": "Home Assistant wurde gestartet, ohne dass ein Tag-Historian-Eintrag aktiviert war; die Integration läuft deshalb nicht, und das kann jetzt nicht beantwortet werden. Senden Sie ab, so wird nichts geändert und diese Karte entfernt. Aktivieren Sie den Eintrag, so wird die Umbenennung wieder aufgegriffen."
           }
         },
         "abort": {
@@ -258,6 +262,10 @@
               "keep_years": "Ja, ersetzt: die Jahre behalten",
               "not_replaced": "Nein, es sind zwei Geräte"
             }
+          },
+          "confirm": {
+            "title": "Tag Historian läuft nicht",
+            "description": "Home Assistant wurde gestartet, ohne dass ein Tag-Historian-Eintrag aktiviert war; die Integration läuft deshalb nicht, und das kann jetzt nicht beantwortet werden. Senden Sie ab, so wird nichts geändert und diese Karte entfernt. Sie kommt einige Minuten, nachdem Sie den Eintrag aktiviert haben, zurück, wenn der Austausch noch gefunden wird."
           }
         },
         "abort": {
