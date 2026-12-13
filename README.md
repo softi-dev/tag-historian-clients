@@ -546,8 +546,10 @@ names the boxes and menus by their English labels.
 
 Three things read the same in every language, on purpose:
 
-- **The names of the sensors it adds** (below). The dialogs and this page
-  point at them by name, and their entity ids do not depend on the language.
+- **The names of the sensors it adds** (under *Sensors it adds* below). The
+  dialogs and this page point at them by name, and their entity ids do not
+  depend on the language. The Unusual binary sensors are named in your
+  language; their entity ids are the same in every one.
   What `sensor.tag_historian_history_import` reads - idle, running, finished,
   stopped - is translated where Home Assistant shows it; its state, which an
   automation compares against, is the English word.
@@ -560,6 +562,76 @@ power sensors, how long until the daily allowance resets - are put together
 by the integration and not by your browser. Those are in the language Home
 Assistant itself is set to, under **Settings → System → General**, which on
 most installs is the same as yours.
+
+## Unusual hours, as binary sensors
+
+From version 2026.17.0. Tag Historian learns what is normal for each series
+from the series' own history: what its hours usually are at that hour of the
+day, on that kind of day, at that time of year - or, where its own history
+shows that judges better, at that outdoor temperature or on that day of the
+week. Once a series has a range learned from 13 months of history or more that
+has held on its own past, Tag Historian judges every finished hour against it,
+and the integration shows the newest one as a binary sensor of the entity:
+
+| Entity | What it is |
+|---|---|
+| `binary_sensor.<entity>_unusual` | **On** (Problem) while the latest finished hour was outside its limits, **off** (OK) while it was inside. For `sensor.house_power` it is `binary_sensor.house_power_unusual`, named *Unusual: House power* |
+
+| Attribute | What it says |
+|---|---|
+| `value`, `unit` | What was judged: the hour's average, or for a meter what it added in the hour |
+| `low`, `high` | The limits: an hour below `low` or above `high` is unusual. They are the normal range widened by the sensitivity of the series' Unusual alert in Tag Historian - a whole width of the range unless you changed it there, and the range is never taken as narrower than the smallest change the series makes |
+| `normal_low`, `normal_high` | The normal range itself: eight in ten such hours lay between them |
+| `hour`, `hour_end` | The hour that was judged, in UTC |
+| `side` | `above` or `below` for an unusual hour, otherwise empty |
+| `reasons` | What chose the limits for this hour, and only what did: `time_of_day` always, `day_type` (weekday, or weekend and holiday) or `day_of_week`, and `season` or `weather` |
+| `outdoor_temperature` | For an hour judged by the weather: the outdoor temperature, in °C, that chose its limits. Not there otherwise |
+| `held` | `true` when the entity reported nothing in the hour and was judged at the value it held |
+
+```yaml
+automation:
+  - alias: "House power is unusual"
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.house_power_unusual
+        to: "on"
+    actions:
+      - action: persistent_notification.create
+        data:
+          message: >-
+            House power averaged {{ state_attr('binary_sensor.house_power_unusual', 'value') }} W
+            last hour; normal then is
+            {{ state_attr('binary_sensor.house_power_unusual', 'normal_low') }} to
+            {{ state_attr('binary_sensor.house_power_unusual', 'normal_high') }} W.
+```
+
+What it is, and is not:
+
+- **Only where there is something to say.** An entity gets the sensor the
+  first time Tag Historian has judged an hour of it, which takes the range
+  above; until then there is no sensor, and nothing to set up. Tag Historian
+  recognises the series by itself; you do not write a threshold.
+- **Never a guess.** When the latest hour was not judged, the sensor is
+  **unavailable**, not left at what it last said: an hour without enough
+  readings, an hour whose weather had not arrived for a range that needs it,
+  a Tag Historian that could not be reached, and a while after Tag Historian
+  itself restarts. The integration works nothing out; every number is Tag
+  Historian's.
+- **One hour, not the alert.** Tag Historian's own Unusual alert waits for
+  three such hours in a row before it tells you. The sensor says each hour as
+  it was, so an automation can decide for itself how long is long enough
+  (for instance with `for:` on the trigger).
+- **It follows the Unusual alert's settings.** Turn the alert off for a
+  series on Tag Historian's Alarms page, or for the account in Settings, and
+  the sensor goes unavailable; change its sensitivity there and `low` and
+  `high` follow.
+- **When it changes.** Tag Historian judges an hour about ten minutes after
+  it ends, and the integration asks every ten minutes, so a new hour shows
+  some ten to twenty minutes past the hour. A read that fails is tried again
+  later and later, up to an hour apart, and never holds up the readings.
+- **The name is in your language, the entity id is not**: `_unusual` after
+  the entity's own id, whatever Home Assistant is set to. A sensor goes away
+  with its entity when you stop sending that entity.
 
 ## Sensors it adds
 

@@ -152,6 +152,8 @@ def make_client(
 ) -> AsyncMock:
     """A stand-in for TagHistorianClient with everything wired to succeed."""
     client = AsyncMock()
+    # A Tag Historian without the endpoint (unusual.py): the tests of it say otherwise.
+    client.async_get_unusual_now.return_value = None
     client.async_validate.return_value = STUB_ACCOUNT if account is None else account
     client.async_get_quota.return_value = STUB_QUOTA if quota is None else quota
     client.async_get_tag_names.return_value = set() if tags is None else tags

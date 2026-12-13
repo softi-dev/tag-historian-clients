@@ -1,6 +1,6 @@
 """The Tag Historian integration.
 
-Three loops share one HTTP client:
+Four loops share one HTTP client:
 
     push    - async_track_state_change_event on exactly the selected entities,
               buffered, flushed to POST /api/v2/write; the buffer is saved
@@ -16,6 +16,10 @@ Three loops share one HTTP client:
               its last screen says so, by the repair card that offers it to
               an older entry, from the options dialog, or by the
               tag_historian.import_history action
+    unusual - a ten-minute poll of GET /api/alerts/unusual/now, started by the
+              binary_sensor platform and never waited for: how each tag's
+              latest finished hour lay against its normal range, shown as
+              a binary sensor per entity (see unusual.py, binary_sensor.py)
 
 and one listener, for the whole integration rather than any one entry: the
 entity registry, so an entity renamed in Home Assistant is followed rather than
@@ -87,7 +91,7 @@ from .repairs import (
 )
 from .words import async_load_words
 
-PLATFORMS: list[Platform] = [Platform.SENSOR]
+PLATFORMS: list[Platform] = [Platform.BINARY_SENSOR, Platform.SENSOR]
 
 # Set up from the UI only; async_setup below exists for the import action and
 # the rename listener, and hassfest wants an integration that has one to say

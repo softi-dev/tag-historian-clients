@@ -244,6 +244,53 @@
     }
   },
   "entity": {
+    "binary_sensor": {
+      "unusual": {
+        "name": "Unusual: {name}",
+        "state_attributes": {
+          "value": {
+            "name": "Value of the hour"
+          },
+          "unit": {
+            "name": "Unit"
+          },
+          "low": {
+            "name": "Unusual below"
+          },
+          "high": {
+            "name": "Unusual above"
+          },
+          "normal_low": {
+            "name": "Normal range from"
+          },
+          "normal_high": {
+            "name": "Normal range to"
+          },
+          "hour": {
+            "name": "Hour judged, from"
+          },
+          "hour_end": {
+            "name": "Hour judged, to"
+          },
+          "side": {
+            "name": "Side",
+            "state": {
+              "above": "Above",
+              "below": "Below"
+            }
+          },
+          "reasons": {
+            "name": "Judged by"
+          },
+          "held": {
+            "name": "Held from before the hour"
+          },
+          "outdoor_temperature": {
+            "name": "Outdoor temperature"
+          }
+        }
+      }
+    },
     "sensor": {
       "history_import": {
         "state": {

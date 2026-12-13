@@ -244,6 +244,53 @@
     }
   },
   "entity": {
+    "binary_sensor": {
+      "unusual": {
+        "name": "Ovanligt: {name}",
+        "state_attributes": {
+          "value": {
+            "name": "Timmens värde"
+          },
+          "unit": {
+            "name": "Enhet"
+          },
+          "low": {
+            "name": "Ovanligt under"
+          },
+          "high": {
+            "name": "Ovanligt över"
+          },
+          "normal_low": {
+            "name": "Normalt från"
+          },
+          "normal_high": {
+            "name": "Normalt till"
+          },
+          "hour": {
+            "name": "Bedömd timme, från"
+          },
+          "hour_end": {
+            "name": "Bedömd timme, till"
+          },
+          "side": {
+            "name": "Sida",
+            "state": {
+              "above": "Över",
+              "below": "Under"
+            }
+          },
+          "reasons": {
+            "name": "Bedömd efter"
+          },
+          "held": {
+            "name": "Oförändrat sedan före timmen"
+          },
+          "outdoor_temperature": {
+            "name": "Utetemperatur"
+          }
+        }
+      }
+    },
     "sensor": {
       "history_import": {
         "state": {

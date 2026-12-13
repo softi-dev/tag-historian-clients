@@ -244,6 +244,53 @@
     }
   },
   "entity": {
+    "binary_sensor": {
+      "unusual": {
+        "name": "Inhabituel : {name}",
+        "state_attributes": {
+          "value": {
+            "name": "Valeur de l’heure"
+          },
+          "unit": {
+            "name": "Unité"
+          },
+          "low": {
+            "name": "Inhabituel en dessous de"
+          },
+          "high": {
+            "name": "Inhabituel au-dessus de"
+          },
+          "normal_low": {
+            "name": "Plage normale de"
+          },
+          "normal_high": {
+            "name": "Plage normale à"
+          },
+          "hour": {
+            "name": "Heure évaluée, de"
+          },
+          "hour_end": {
+            "name": "Heure évaluée, à"
+          },
+          "side": {
+            "name": "Côté",
+            "state": {
+              "above": "Au-dessus",
+              "below": "En dessous"
+            }
+          },
+          "reasons": {
+            "name": "Évaluée selon"
+          },
+          "held": {
+            "name": "Inchangé depuis avant l’heure"
+          },
+          "outdoor_temperature": {
+            "name": "Température extérieure"
+          }
+        }
+      }
+    },
     "sensor": {
       "history_import": {
         "state": {
