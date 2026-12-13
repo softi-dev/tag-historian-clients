@@ -46,6 +46,9 @@ statistics, then the recorded readings - for every entity the entry keeps
 history for. It is raised once: an entry that has brought them once, by this
 card or any other way, is not asked again, and dismissing it is an answer
 Home Assistant keeps.
+
+A second offer is a module of its own (replacements.py): a device replaced in
+Home Assistant, whose old entity's years can be kept under the new one.
 """
 
 from __future__ import annotations
@@ -534,6 +537,17 @@ async def async_create_fix_flow(
         return ConfirmRepairFlow()
     if issue_id_.startswith(f"{ISSUE_BRING_YEARS}_"):
         return BringYearsRepairFlow(entry)
+    # Late import: replacements.py reads this module's neighbours, and its
+    # card and flow are its own (see its docstring).
+    from .replacements import ISSUE_ENTITY_REPLACED, EntityReplacedRepairFlow
+
+    if issue_id_.startswith(f"{ISSUE_ENTITY_REPLACED}_"):
+        return EntityReplacedRepairFlow(
+            entry,
+            str((data or {}).get("old")),
+            str((data or {}).get("new")),
+            (data or {}).get("meter") == "yes",
+        )
     if issue_id_.startswith(f"{ISSUE_ENTITY_RENAMED}_"):
         return EntityRenamedRepairFlow(
             entry,

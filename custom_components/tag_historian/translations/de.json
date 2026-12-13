@@ -245,6 +245,26 @@
     "fast_power_does_not_fit": {
       "title": "Leistungssensoren häufiger zu senden passt nicht mehr in Ihren Plan",
       "description": "„Leistungssensoren häufiger senden“ ist angehakt, aber bei {power_interval} Sekunden könnten Ihre ausgewählten Entitäten bis zu {readings_per_day} Messwerte pro Tag senden, und Ihr Plan erlaubt {daily_limit}. Vorerst wird deshalb jede Entität, auch die Leistungssensoren, höchstens einmal alle {min_interval} Sekunden gesendet.\n\nDas passiert, wenn das Kontingent des Plans sinkt oder eine ausgewählte Entität zum Leistungssensor wird, nachdem Sie gewählt haben. Die Leistungssensoren kehren von selbst zu {power_interval} Sekunden zurück, und diese Karte verschwindet, sobald die Summe wieder passt. Damit sie passt, entfernen Sie unter Konfigurieren die Häkchen einiger Entitäten; um es zu beenden, entfernen Sie dort das Häkchen bei „Leistungssensoren häufiger senden“ und behalten {min_interval} Sekunden."
+    },
+    "entity_replaced": {
+      "title": "Wurde {old} durch {new} ersetzt? Die Jahre in Tag Historian behalten",
+      "fix_flow": {
+        "step": {
+          "replaced_choice": {
+            "title": "Ersetzt? Die Jahre in Tag Historian behalten",
+            "description": "{old} ist in Home Assistant verschwunden oder meldet nichts mehr, und {new} hat begonnen: dieselbe Art von Entität, im selben Bereich oder an einem Gerät mit demselben Namen. Wenn die neue die alte ersetzt hat, kann Tag Historian die beiden als eine Historie führen.\n\nBehalten Sie die Jahre, dann wird die Historie in {old_tag} von nun an unter {new_tag} gelesen, die Jahre davor eingeschlossen, und die Messwerte von {new} werden dort gespeichert. Nichts wird kopiert: {old_tag} wird ein früherer Name des Tags, und das lässt sich in Tag Historian Explorer rückgängig machen. Ist {new_tag} schon ein Tag, werden die beiden stattdessen zusammengeführt: Wo beide in derselben Stunde Messwerte haben, werden die Werte dieser Stunde aus beiden berechnet, und {old_tag} zählt nicht mehr als Tag. Diese Integration sendet danach {new} und nicht mehr {old}. Kein Messwert wird angepasst.{meter_note}\n\nIn Home Assistant selbst wird nichts geändert: seine eigenen Statistiken und sein Energie-Dashboard bleiben, wie sie sind.\n\nOder antworten Sie, dass es zwei Geräte sind: Dann wird nichts geändert, und Sie werden zu diesen beiden nicht noch einmal gefragt.",
+            "menu_options": {
+              "keep_years": "Ja, ersetzt: die Jahre behalten",
+              "not_replaced": "Nein, es sind zwei Geräte"
+            }
+          }
+        },
+        "abort": {
+          "carry_unavailable": "Tag Historian konnte das gerade nicht tun, deshalb wurde nichts geändert – es war nicht erreichbar oder hat die Anfrage nicht angenommen. Falls Home Assistant außerdem erneut nach dem Schlüssel dieser Integration gefragt hat, wurde der Schlüssel abgelehnt – geben Sie ihr zuerst einen neuen. Versuchen Sie es später von dieser Karte aus erneut.",
+          "carry_refused": "Tag Historian hat abgelehnt, und nichts wurde geändert. Es hat geantwortet:\n\n{message}",
+          "no_longer_applies": "Das trifft nicht mehr zu, deshalb wurde nichts geändert und diese Karte wurde entfernt. Entweder meldet {old} wieder oder wird von hier nicht mehr gesendet, oder {new} ist verschwunden, meldet nichts mehr oder ist nicht mehr die einzige Entität, die sie ersetzt haben könnte. Passen die beiden wieder zusammen, kommt die Karte zurück."
+        }
+      }
     }
   },
   "entity": {
@@ -340,6 +360,7 @@
     "wait_hours_other": "in etwa {count} Stunden",
     "refusal_said": "Tag Historian hat auf die Anfrage geantwortet: {refusal}",
     "no_reason_given": "kein Grund angegeben",
-    "refused_tags_unnamed": "(die API hat sie nicht genannt)"
+    "refused_tags_unnamed": "(die API hat sie nicht genannt)",
+    "replaced_meter_note": "{new} ist ein Zähler. Ein neuer Zähler beginnt bei seinem eigenen Stand, und dieser Sprung ist kein Verbrauch. Damit er nicht als Verbrauch gezählt wird, erfassen Sie, wann der Zähler gewechselt wurde: in Tag Historian, am Tag, unter „Zählerwechsel am…“. Das Tag muss dort als Zähler eingestellt sein."
   }
 }

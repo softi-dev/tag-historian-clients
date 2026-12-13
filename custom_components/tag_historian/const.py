@@ -291,3 +291,30 @@ PRICING_URL: Final = "https://taghistorian.com/pricing"
 # is the guide to the built-in influxdb integration instead.
 # tests/test_user_facing_text.py holds the two together.
 DOCS_URL: Final = "https://taghistorian.com/docs/home-assistant-hacs"
+
+# A device replaced in Home Assistant (replacements.py): the card that offers
+# to keep the old entity's history under the new one. Its id, like the others
+# above, is a stable string.
+ISSUE_ENTITY_REPLACED: Final = "entity_replaced"
+STORAGE_KEY_REPLACEMENTS: Final = "tag_historian.{entry_id}.replacements"
+# The guide the card links: rename, merge and "Meter replaced at..." in Tag
+# Historian, and what none of them changes in Home Assistant.
+REPLACE_DEVICE_URL: Final = "https://taghistorian.com/docs/replace-device"
+
+# How long after an entry is set up the first look for replaced devices is
+# taken, and how often from then on. Unhurried: the offer is about years of
+# history, and nothing is lost while it waits.
+REPLACEMENT_FIRST_SCAN_SECONDS: Final = 300
+REPLACEMENT_SCAN_MINUTES: Final = 15
+
+# How long an entity has to have been unavailable before another may be taken
+# for its successor. A plug pulled for the evening, a hub restarting and a
+# battery being changed are all shorter. An entity REMOVED from Home Assistant
+# does not wait: removing it was somebody's decision already.
+REPLACEMENT_UNAVAILABLE_HOURS: Final = 6
+
+# The longest an old entity and a new one may both have been there for the
+# new one to be taken for its successor: time enough to fit the new device
+# before the old one is taken down. Two sensors side by side for longer are
+# two sensors.
+REPLACEMENT_MAX_OVERLAP_HOURS: Final = 24

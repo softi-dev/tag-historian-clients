@@ -46,7 +46,13 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components import tag_historian
-from custom_components.tag_historian import config_flow, fast_power, renames, repairs
+from custom_components.tag_historian import (
+    config_flow,
+    fast_power,
+    renames,
+    repairs,
+    replacements,
+)
 from custom_components.tag_historian.api import (
     QuotaSnapshot,
     TagHistorianClient,
@@ -269,13 +275,17 @@ async def test_every_issue_string_gets_the_placeholders_it_asks_for(
         hass, entry, fast_power.FastPowerSum(3, 10, 1, 55_000)
     )
 
+    replacements.async_raise_replaced_issue(
+        hass, entry, "sensor.old_meter", "sensor.new_meter", meter=True
+    )
+
     registry = ir.async_get(hass)
     raised = [
         issue
         for issue in registry.issues.values()
         if issue.domain == DOMAIN
     ]
-    assert len(raised) == 7, "every card this integration can show"
+    assert len(raised) == 8, "every card this integration can show"
 
     for issue in raised:
         supplied = set(issue.translation_placeholders or {})

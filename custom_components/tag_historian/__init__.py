@@ -97,6 +97,7 @@ from .repairs import (
     async_maybe_raise_not_reached_issue,
     async_raise_bring_years_issue,
 )
+from .replacements import async_forget_replacements, async_start_replacement_watch
 from .words import async_load_words
 
 PLATFORMS: list[Platform] = [Platform.SENSOR]
@@ -486,6 +487,11 @@ async def _async_when_reached(
     # rename the tag in Tag Historian (renames.py).
     async_resume(hass, entry)
 
+    # A sent entity that is gone, and the one new entity that looks like its
+    # successor: offered on a repair card, nothing done until it is answered
+    # (replacements.py).
+    entry.async_on_unload(await async_start_replacement_watch(hass, entry))
+
     # The approximate location for the account's outdoor weather, only when
     # the user ticked it (place.py). In the background: nothing waits on it,
     # and an API that does not answer must not hold up the readings.
@@ -613,6 +619,7 @@ async def async_remove_entry(
     async_clear_renamed_issues(hass, entry)
     async_clear_bring_years_issue(hass, entry)
     async_clear_fast_power_issue(hass, entry)
+    await async_forget_replacements(hass, entry)
     # The counters survive a reload on purpose; they must not survive the
     # account being removed and re-added, which is a different account's worth
     # of history as far as anybody reading them is concerned.

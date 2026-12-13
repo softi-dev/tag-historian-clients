@@ -245,6 +245,26 @@
     "fast_power_does_not_fit": {
       "title": "L’envoi plus fréquent des capteurs de puissance ne tient plus dans votre formule",
       "description": "« Envoyer les capteurs de puissance plus souvent » est cochée, mais à {power_interval} secondes vos entités sélectionnées pourraient envoyer jusqu’à {readings_per_day} mesures par jour, et votre formule en autorise {daily_limit}. Pour l’instant, chaque entité, capteurs de puissance compris, est donc envoyée au plus une fois toutes les {min_interval} secondes.\n\nCela arrive quand le quota de la formule baisse ou qu’une entité sélectionnée devient un capteur de puissance après votre choix. Les capteurs de puissance reviennent d’eux-mêmes à {power_interval} secondes, et cette carte disparaît, dès que le total tient de nouveau. Pour qu’il tienne, décochez quelques entités sous Configurer ; pour arrêter, décochez-y « Envoyer les capteurs de puissance plus souvent » et gardez {min_interval} secondes."
+    },
+    "entity_replaced": {
+      "title": "{new} a-t-elle remplacé {old} ? Gardez ses années dans Tag Historian",
+      "fix_flow": {
+        "step": {
+          "replaced_choice": {
+            "title": "Remplacée ? Gardez ses années dans Tag Historian",
+            "description": "{old} a disparu ou ne transmet plus rien dans Home Assistant, et {new} a commencé : le même type d’entité, dans la même pièce ou sur un appareil du même nom. Si la nouvelle a remplacé l’ancienne, Tag Historian peut garder les deux comme un seul historique.\n\nGardez ses années, et l’historique de {old_tag} se lit sous {new_tag} à partir de maintenant, années précédentes comprises, et les mesures de {new} y sont stockées. Rien n’est copié : {old_tag} devient un ancien nom du tag, et cela peut être annulé dans Tag Historian Explorer. Si {new_tag} est déjà un tag, les deux sont fusionnés : quand les deux ont des mesures dans la même heure, les chiffres de cette heure sont calculés à partir des deux, et {old_tag} cesse de compter comme un tag. Cette intégration envoie ensuite {new} et n’envoie plus {old}. Aucune mesure n’est ajustée.{meter_note}\n\nRien n’est modifié dans Home Assistant lui-même : ses propres statistiques et son tableau de bord Énergie restent tels quels.\n\nOu répondez que ce sont deux appareils : rien n’est modifié, et la question ne vous est plus posée pour ces deux-là.",
+            "menu_options": {
+              "keep_years": "Oui, elle a été remplacée : garder ses années",
+              "not_replaced": "Non, ce sont deux appareils"
+            }
+          }
+        },
+        "abort": {
+          "carry_unavailable": "Tag Historian n’a pas pu le faire pour l’instant, rien n’a donc été modifié : il n’a pas pu être joint ou n’a pas pris la demande. Si Home Assistant a aussi redemandé la clé de cette intégration, c’est que la clé a été refusée : donnez-lui-en d’abord une nouvelle. Réessayez plus tard depuis cette carte.",
+          "carry_refused": "Tag Historian a refusé, et rien n’a été modifié. Il a répondu :\n\n{message}",
+          "no_longer_applies": "Ce n’est plus le cas, rien n’a donc été modifié et cette carte a été retirée. Soit {old} transmet de nouveau ou n’est plus envoyée d’ici, soit {new} a disparu, ne transmet plus rien ou n’est plus la seule entité qui a pu la remplacer. Si les deux correspondent de nouveau, la carte revient."
+        }
+      }
     }
   },
   "entity": {
@@ -340,6 +360,7 @@
     "wait_hours_other": "dans {count} heures environ",
     "refusal_said": "Interrogé, Tag Historian a répondu : {refusal}",
     "no_reason_given": "aucune raison donnée",
-    "refused_tags_unnamed": "(l’API ne les a pas nommés)"
+    "refused_tags_unnamed": "(l’API ne les a pas nommés)",
+    "replaced_meter_note": "{new} est un compteur. Un nouveau compteur part de son propre relevé, et ce saut n’est pas une consommation. Pour qu’il ne soit pas compté comme tel, enregistrez quand le compteur a été changé : dans Tag Historian, sur le tag, sous « Compteur changé le… ». Le tag doit y être réglé comme compteur."
   }
 }
