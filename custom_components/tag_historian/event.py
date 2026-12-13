@@ -19,6 +19,13 @@ name in Tag Historian.
 THE STATE is Home Assistant's for an event entity: when the last event was
 fired here, not when the run ended. The run's own times are the attributes
 ``start`` and ``end``.
+
+A READ THAT FAILS LEAVES IT AS IT IS. The entity does not go unavailable when
+Tag Historian cannot be reached: the last event stays what was last said.
+Home Assistant itself still shows it as a change of state when the entity
+comes back after a reload or a restart, and when its name changes, with the
+last event's attributes; the README's automation tells those from a new event
+(tests/test_runs.py runs that automation as it is written there).
 """
 
 from __future__ import annotations
@@ -118,10 +125,12 @@ class LoadRunEvent(CoordinatorEntity[RunFeed], EventEntity):
     @callback
     def _fire(self, event: RunEvent) -> None:
         state = self.hass.states.get(self.entity_id)
-        if state is not None and state.state == STATE_UNAVAILABLE:
-            # Back from a read that failed: available again first, with the
-            # event it had, so that this one is a change from that and not
-            # from "unavailable".
+        if state is None or state.state == STATE_UNAVAILABLE:
+            # Not yet written since it was added - a load first named with
+            # its run, or the entry reloaded with an event waiting: it is
+            # there first, with the event it had if it had one, so that this
+            # one is a change from that, and an automation can tell it from
+            # the entity merely coming back.
             self.async_write_ha_state()
         self._trigger_event(event.event_type, event.attributes())
         self.async_write_ha_state()
@@ -141,4 +150,9 @@ class LoadRunEvent(CoordinatorEntity[RunFeed], EventEntity):
 
     @property
     def available(self) -> bool:
-        return super().available and self._load_id in self.coordinator.loads
+        # Not the coordinator's: a read that failed takes nothing back of
+        # what was fired, and an entity that went unavailable for it would
+        # come back with its last event as a change of state, which a state
+        # trigger takes for the run finishing again. It is there for as long
+        # as Tag Historian names the load.
+        return self._load_id in self.coordinator.loads

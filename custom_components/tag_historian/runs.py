@@ -276,11 +276,11 @@ class RunFeed(DataUpdateCoordinator[dict[str, Load]]):
     def async_hand_out(self) -> None:
         """Fire what the last answers held, once the read they came in has succeeded.
 
-        A listener of this coordinator's own (event.py adds it first), not a
-        step of the read: while a read is under way after one that failed,
-        the entities are still unavailable, and an event fired then would be
-        a state nobody sees change. Events taken before a read failed halfway
-        wait here for the next one that works.
+        A listener of this coordinator's own (event.py adds it after the one
+        that makes the entities of new loads), not a step of the read: the
+        entities of an answer's loads are there before its events are fired.
+        Events taken before a read failed halfway wait here for the next one
+        that works.
         """
         if not self.last_update_success or not self.answered:
             return

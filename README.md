@@ -663,7 +663,10 @@ automation:
       - platform: state
         entity_id: event.water_heater_run
     condition:
+      - "{{ trigger.from_state is not none and trigger.to_state is not none }}"
+      - "{{ trigger.from_state.state != 'unavailable' }}"
       - "{{ trigger.to_state.attributes.event_type == 'run_finished' }}"
+      - "{{ trigger.to_state.attributes.run_id != trigger.from_state.attributes.run_id }}"
     action:
       - service: notify.notify
         data:
@@ -676,6 +679,14 @@ automation:
 Write the trigger like that, with nothing but the entity: several runs of one
 load can arrive in the same answer, and a trigger with `to:` or `from:` can
 miss all but the first on a Home Assistant that gives them the same time.
+
+Keep all four conditions. A trigger on the entity alone also runs when
+nothing was fired: Home Assistant shows the entity coming back after a
+restart or a reload of the integration as a change of state, with the last
+event's attributes still on it, and likewise a change of its name. The first
+two conditions leave out the entity coming back, the third takes
+`run_finished` only, and the last takes it only when it is another run than
+the one the entity already showed.
 
 What it is, and is not:
 
@@ -690,7 +701,8 @@ What it is, and is not:
   that number before it fires: a Home Assistant that stops in that instant
   has lost the event rather than fired it twice. The first time it asks,
   nothing from before is fired, and after Home Assistant has been off, only
-  runs that ended within the last day are.
+  runs that ended within the last day are. A read that fails changes nothing
+  on the entity: it keeps showing the last event until the next one.
 - **`run_revised` and `run_withdrawn`.** A run is found from readings, and a
   later look at the same readings can find it otherwise. When a run that was
   fired gets another start, end or energy, `run_revised` says what holds

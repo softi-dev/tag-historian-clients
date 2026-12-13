@@ -11,13 +11,16 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+import yaml
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     async_fire_time_changed,
@@ -376,6 +379,141 @@ async def test_removing_the_entry_forgets_the_cursor(hass: HomeAssistant, hass_s
     assert key not in hass_storage
 
 
+# ---- The README's automation ----------------------------------------------------
+
+
+def readme_automation(entity_id: str = HEATER_ENTITY) -> dict:
+    """The automation of the README's section on these events, as it is written there.
+
+    Its trigger and conditions are the README's own; the action is one the
+    test can count, and the entity the one the test is about.
+    """
+    readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+    section = readme.split("## When a load finishes a run, as events", 1)[1]
+    example = section.split("```yaml", 1)[1].split("```", 1)[0]
+    automation = yaml.safe_load(example)["automation"][0]
+    assert automation["trigger"] == [{"platform": "state", "entity_id": HEATER_ENTITY}]
+    automation["trigger"][0]["entity_id"] = entity_id
+    automation["action"] = [
+        {"service": "test.ran", "data": {"run": "{{ trigger.to_state.attributes.run_id }}"}}
+    ]
+    return automation
+
+
+async def set_up_readme_automation(hass: HomeAssistant, entity_id: str = HEATER_ENTITY) -> list[str]:
+    """Have the README's automation run, and return the list its runs land in."""
+    ran: list[str] = []
+
+    async def _ran(call) -> None:
+        ran.append(call.data["run"])
+
+    hass.services.async_register("test", "ran", _ran)
+    # Home Assistant copies its own blueprints into the configuration folder
+    # when automations are set up; the tests' folder is not theirs to write.
+    with patch("homeassistant.components.blueprint.models.DomainBlueprints.async_populate"):
+        assert await async_setup_component(
+            hass, "automation", {"automation": [readme_automation(entity_id)]}
+        )
+        await hass.async_block_till_done()
+    return ran
+
+
+async def test_the_readme_automation_runs_once_for_a_run_through_a_failed_read(
+    hass: HomeAssistant, freezer
+) -> None:
+    entry = make_entry(hass)
+    client = make_client()
+    client.async_get_run_feed.return_value = answer("6", reset=True)
+    await set_up(hass, entry, client)
+    ran = await set_up_readme_automation(hass)
+
+    client.async_get_run_feed.return_value = answer("7", said())
+    await poll_again(hass, freezer)
+    assert ran == [RUN]
+    told = hass.states.get(HEATER_ENTITY)
+
+    client.async_get_run_feed.side_effect = TagHistorianConnectionError("no answer")
+    await poll_again(hass, freezer)
+    assert hass.states.get(HEATER_ENTITY) == told, "the last event stays what was last said"
+
+    client.async_get_run_feed.side_effect = None
+    client.async_get_run_feed.return_value = answer("7")
+    await poll_again(hass, freezer, 2 * RUNS_POLL_SECONDS)
+    assert cursors(client)[-2:] == ["7", "7"], "the read failed, and was made again"
+    assert ran == [RUN]
+
+
+async def test_the_readme_automation_does_not_run_again_after_a_reload_or_a_rename(
+    hass: HomeAssistant, freezer
+) -> None:
+    entry = make_entry(hass)
+    client = make_client()
+    client.async_get_run_feed.return_value = answer("6", reset=True)
+    await set_up(hass, entry, client)
+    ran = await set_up_readme_automation(hass)
+    client.async_get_run_feed.return_value = answer("7", said())
+    await poll_again(hass, freezer)
+    assert ran == [RUN]
+
+    client.async_get_run_feed.return_value = answer("7")
+    await reload(hass, entry, client)
+    assert hass.states.get(HEATER_ENTITY).attributes["run_id"] == RUN, "back with its last event"
+    assert ran == [RUN]
+
+    client.async_get_run_feed.return_value = answer("7", loads=[load(name="Boiler")])
+    await poll_again(hass, freezer)
+    assert ran == [RUN]
+
+    # And the next run is one more.
+    client.async_get_run_feed.return_value = answer(
+        "8", said(run_id=OTHER_RUN), loads=[load(name="Boiler")]
+    )
+    await poll_again(hass, freezer)
+    assert ran == [RUN, OTHER_RUN]
+
+
+async def test_the_readme_automation_runs_for_each_finished_run_and_for_nothing_else(
+    hass: HomeAssistant, freezer
+) -> None:
+    third = "3e3e3e3e-0000-4000-8000-000000000005"
+    entry = make_entry(hass)
+    client = make_client()
+    client.async_get_run_feed.return_value = answer("6", reset=True)
+    await set_up(hass, entry, client)
+    ran = await set_up_readme_automation(hass)
+
+    # Three in one answer, as after Home Assistant has been off for some hours.
+    client.async_get_run_feed.return_value = answer(
+        "9", said(), said(run_id=OTHER_RUN), said(run_id=third)
+    )
+    await poll_again(hass, freezer)
+    assert ran == [RUN, OTHER_RUN, third]
+
+    client.async_get_run_feed.return_value = answer(
+        "11", said("revised", run_id=third, energyKwh=2.6), said("withdrawn", run_id=third)
+    )
+    await poll_again(hass, freezer)
+    assert hass.states.get(HEATER_ENTITY).attributes["event_type"] == "run_withdrawn"
+    assert ran == [RUN, OTHER_RUN, third]
+
+
+async def test_the_readme_automation_runs_for_the_first_run_of_a_load_just_named(
+    hass: HomeAssistant, freezer
+) -> None:
+    entry = make_entry(hass)
+    client = make_client()
+    client.async_get_run_feed.return_value = answer("6", reset=True)
+    await set_up(hass, entry, client)
+    ran = await set_up_readme_automation(hass, CHARGER_ENTITY)
+
+    client.async_get_run_feed.return_value = answer(
+        "7", said(load_id=CHARGER), loads=[load(), load(CHARGER, "Car charger")]
+    )
+    await poll_again(hass, freezer)
+
+    assert ran == [RUN]
+
+
 # ---- The loads -----------------------------------------------------------------
 
 
@@ -500,7 +638,7 @@ async def test_failures_make_it_ask_less_often_up_to_the_hour_and_an_answer_rese
     client.async_get_run_feed.side_effect = TagHistorianConnectionError("no answer")
     await poll_again(hass, freezer)
     assert client.async_get_run_feed.await_count == 2
-    assert hass.states.get(HEATER_ENTITY).state == "unavailable"
+    assert hass.states.get(HEATER_ENTITY).state == "unknown", "a failed read leaves the entity as it was"
 
     # Ten minutes now, not five.
     await poll_again(hass, freezer)
