@@ -62,6 +62,15 @@ that was just given the name the card asked for, and the rename handling
 A watch that has been stopped - its entry unloaded or removed - raises nothing
 more, even if a scan of it was waiting for its save at that moment.
 
+WHAT WAS MEASURED WHILE THE CARD WAITED. From the old entity going away to
+"Yes" the new one measured and was not selected. That is in the recorder, and
+the forwarder reads it back like any gap once the selection has changed
+(StateForwarder.succeed): this module says from when - the old entity's going,
+as the watch noted it or as the recorder last has it, and not before the new
+entity was created. So "Yes" needs the entry to be running: it waits out a
+reload, and for an entry that is not coming back by itself it changes nothing,
+asks Tag Historian nothing, and says so.
+
 WHAT IS NOT DONE. Nothing is changed in Home Assistant: its statistics stay
 tied to the entity ids they were recorded under, and its Energy dashboard is
 not repaired. And no reading is adjusted: for a meter, the card says to record
@@ -82,6 +91,7 @@ removed before this module ever saw it is therefore not offered.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final
@@ -106,6 +116,7 @@ from .const import (
     ISSUE_ENTITY_REPLACED,
     LOGGER,
     REPLACE_DEVICE_URL,
+    REPLACEMENT_ENTRY_WAIT_SECONDS,
     REPLACEMENT_FIRST_SCAN_SECONDS,
     REPLACEMENT_MAX_OVERLAP_HOURS,
     REPLACEMENT_SCAN_MINUTES,
@@ -113,6 +124,7 @@ from .const import (
     STORAGE_KEY_REPLACEMENTS,
     STORAGE_VERSION,
 )
+from .history import async_last_recorded
 from .line_protocol import tag_name_for_entity
 from .renames import async_carry_history, send_as
 from .words import Words, words
@@ -236,17 +248,28 @@ def _issue_prefix(entry: ConfigEntry) -> str:
     return f"{ISSUE_ENTITY_REPLACED}_{entry.entry_id}_"
 
 
-def replaced_placeholders(words: Words, old: str, new: str, *, meter: bool) -> dict[str, str]:
+def replaced_placeholders(
+    words: Words, old: str, new: str, *, meter: bool, sent_already: bool = False
+) -> dict[str, str]:
     """What the card and its fix flow print.
 
     The line about a meter is common.replaced_meter_note in translations/
-    (words.py): whether it applies is only known here.
+    (words.py): whether it applies is only known here. So is which of two
+    things is true of what the new entity measured before the answer
+    (common.replaced_stretch_*): read back from the recorder, for one that is
+    not sent yet; not added, for one that is selected already
+    (StateForwarder.succeed).
     """
     return {
         "old": old,
         "new": new,
         "old_tag": tag_name_for_entity(old),
         "new_tag": tag_name_for_entity(new),
+        "stretch_note": (
+            words.say("replaced_stretch_not_read", old=old, new=new)
+            if sent_already
+            else words.say("replaced_stretch_read", old=old, new=new)
+        ),
         "meter_note": "\n\n" + words.say("replaced_meter_note", new=new) if meter else "",
     }
 
@@ -338,6 +361,10 @@ class ReplacementWatch:
         if not self._declined(old, new):
             self._data["declined"].append([old, new])
             await self._store.async_save(self._data)
+
+    def gone_since(self, old: str) -> datetime | None:
+        """When the old entity was first found gone, for as long as that is kept."""
+        return dt_util.parse_datetime(str(self._data["gone_since"].get(old) or ""))
 
     async def async_forget(self, old: str) -> None:
         """The old entity is no longer sent: nothing is kept of it."""
@@ -598,9 +625,76 @@ class EntityReplacedRepairFlow(RepairsFlow):
             step_id="replaced_choice",
             menu_options=["keep_years", "not_replaced"],
             description_placeholders=replaced_placeholders(
-                words(self.hass), self._old, self._new, meter=self._meter
+                words(self.hass),
+                self._old,
+                self._new,
+                meter=self._meter,
+                sent_already=self._new in self._entry.options.get(CONF_ENTITIES, []),
             ),
         )
+
+    async def _async_running(self) -> bool:
+        """Whether the entry is running, waiting out a reload that is under way.
+
+        The answer needs the entry's forwarder: it holds what is left of the
+        old entity, and is what reads back what the new one measured
+        meanwhile (StateForwarder.succeed). An option changed or an entity
+        renamed a moment ago reloads the entry, which takes seconds, and is
+        waited for. An entry that is disabled, could not be set up or waits
+        for a new key is not: nobody knows for how long.
+        """
+        entry = self._entry
+        waiting = (
+            ConfigEntryState.NOT_LOADED,
+            ConfigEntryState.SETUP_IN_PROGRESS,
+            ConfigEntryState.UNLOAD_IN_PROGRESS,
+        )
+        until = dt_util.utcnow() + timedelta(seconds=REPLACEMENT_ENTRY_WAIT_SECONDS)
+        while (
+            entry.state in waiting
+            and entry.disabled_by is None
+            and dt_util.utcnow() < until
+            and self.hass.config_entries.async_get_entry(entry.entry_id) is not None
+        ):
+            # By Home Assistant's clock, like every other wait here.
+            looked = asyncio.Event()
+
+            @callback
+            def _look_again(_now: datetime, looked: asyncio.Event = looked) -> None:
+                looked.set()
+
+            async_call_later(self.hass, 0.25, _look_again)
+            await looked.wait()
+        return entry.state is ConfigEntryState.LOADED
+
+    async def _async_stretch_since(
+        self, went: datetime | None, fitted: er.RegistryEntry | None
+    ) -> float | None:
+        """When the stretch began in which the new entity measured and was not sent.
+
+        When the old entity went away: when it was first found gone, or - a
+        look is up to a quarter of an hour late, and later still after a
+        restart - the last thing the recorder has of it, where that is
+        earlier: its removal, its becoming unavailable, or its last state.
+        And not before the new entity was there at all.
+        """
+        if went is None:
+            return None
+        gone = (
+            er.async_get(self.hass).async_get(self._old) is None
+            and self.hass.states.get(self._old) is None
+        )
+        try:
+            # Only of an id nothing has now: otherwise the last thing recorded
+            # under it is another entity's, or the old one's own "unavailable".
+            if gone and (last := await async_last_recorded(self.hass, self._old)) is not None:
+                went = min(went, last)
+        except Exception:  # the recorder failing takes the earlier moment away, no more
+            LOGGER.debug("Tag Historian could not read when %s was last recorded", self._old)
+        if fitted is not None:
+            # From just before it: a gap is read from after where it begins.
+            went = max(went, fitted.created_at - timedelta(microseconds=1))
+        return went.timestamp()
 
     async def async_step_keep_years(self, user_input: dict[str, Any] | None = None) -> FlowResult:
         # Again, and not only when the dialog opened: it may have stood open.
@@ -608,6 +702,11 @@ class EntityReplacedRepairFlow(RepairsFlow):
         # another window, since.
         if (stale := await self._async_no_longer_applies()) is not None:
             return stale
+        # Before Tag Historian is asked anything: an entry that is not running
+        # cannot take the old entity's held readings to the new tag or read
+        # the new one's back, and the answer would be half done.
+        if not await self._async_running():
+            return self.async_abort(reason="not_loaded")
 
         # The tag the old entity's readings went to: its own, or - for one
         # renamed in Home Assistant whose tag has not been yet - the tag it is
@@ -634,20 +733,37 @@ class EntityReplacedRepairFlow(RepairsFlow):
 
         if self.hass.config_entries.async_get_entry(self._entry.entry_id) is None:
             return self.async_create_entry(data={})  # removed while the request was out
-
-        await (await _async_watch(self.hass, self._entry)).async_forget(self._old)
+        # Stopped while the request was out, and not back: Tag Historian has
+        # done its part, and nothing is changed here - the card stays, and
+        # answered again it asks for what is done already, which Tag Historian
+        # answers as done. Changing the selection without the forwarder would
+        # leave what the last run saved of the old entity to go out under the
+        # old name at the next start: a stray tag, where Tag Historian had
+        # nothing under that name to make a former name of.
+        watch = await _async_watch(self.hass, self._entry)
+        for _ in range(3):
+            if not await self._async_running():
+                return self.async_abort(reason="stopped_meanwhile")
+            forwarder = self._entry.runtime_data.forwarder
+            since = await self._async_stretch_since(watch.gone_since(self._old), fitted)
+            # What the recorder holds of the old entity's gap and no pass has
+            # read back: after this nobody reads it, and it is counted.
+            unread_until = await forwarder.async_unread_of(self._old)
+            if (
+                self._entry.state is ConfigEntryState.LOADED
+                and self._entry.runtime_data.forwarder is forwarder
+            ):
+                break  # still the forwarder that was asked
+        else:
+            return self.async_abort(reason="stopped_meanwhile")
+        # NOTHING IS AWAITED FROM HERE to the change of the selection: what is
+        # read below is acted on as it is read.
         LOGGER.info(
             "Tag Historian: %s replaced %s; its history continues as %s",
             self._new,
             self._old,
             tag_name_for_entity(self._new),
         )
-        # A reading of the old entity the forwarder still holds - writes held
-        # up since before it went away - goes where the new one is sent, not
-        # under a name that may be no tag's any more. Before the selection
-        # changes: that reloads the entry, and its last flush sends them.
-        if self._entry.state is ConfigEntryState.LOADED:
-            self._entry.runtime_data.forwarder.succeed(self._old, self._new)
         # Read fresh, after the request: the options may have changed while
         # it was out. The new entity takes the old one's place in the
         # selection, once; the old one sends nothing more, under any name.
@@ -661,6 +777,15 @@ class EntityReplacedRepairFlow(RepairsFlow):
         # which the rename handling settles like any other rename.
         current = registry.async_get(fitted.id) if fitted is not None else None
         sent = current.entity_id if current is not None else self._new
+        # A reading of the old entity the forwarder still holds - writes held
+        # up since before it went away - goes where the new one is sent, not
+        # under a name that may be no tag's any more. And what the new one
+        # measured since the old one went is the new forwarder's to read back.
+        # Before the selection changes: that reloads the entry, and its last
+        # flush sends what is held.
+        forwarder.succeed(
+            self._old, self._new, sent=sent, since=since, unread_until=unread_until
+        )
         selected = list(
             dict.fromkeys(
                 sent if entity_id in (self._old, self._new) else entity_id
@@ -679,6 +804,9 @@ class EntityReplacedRepairFlow(RepairsFlow):
         self.hass.config_entries.async_update_entry(
             self._entry, options={**options, CONF_ENTITIES: selected, CONF_SEND_AS: mapping}
         )
+        # Last: until the selection had changed, a "not now" above had to
+        # leave the card as it was, with what it is raised from.
+        await watch.async_forget(self._old)
         return self.async_create_entry(data={})
 
     async def async_step_not_replaced(

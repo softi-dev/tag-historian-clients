@@ -575,13 +575,42 @@ years in Tag Historian". Nothing is done until you answer it.
   A reading of the old entity the integration still holds when you answer -
   waiting because the day's allowance was spent before the device went, or
   read back from the recorder after an outage and not delivered yet - is sent
-  to that one series too. What it had not yet read back of the old entity by
-  then is not read afterwards, and `gaps_not_read_back` on the "readings
-  dropped" sensor counts that. What the new entity measured before the integration began to send
-  it cannot be added once the two are one series: the history import only takes
-  what is older than the first reading Tag Historian received live (see
-  [Import your history](#import-your-history)),
-  and for this series that is one of the old entity's.
+  to that one series too. What the old entity recorded during an outage is
+  read back while its card waits, also when Home Assistant was restarted or
+  the entry reloaded after the entity was removed. What had not been read back
+  of it when you answer is not read afterwards, and `gaps_not_read_back` on
+  the "readings dropped" sensor counts that - only when the recorder did hold
+  a reading of it that had not been read.
+
+  What the new entity measured between the old one going away and your
+  answer - hours, or months for a card you had ignored - is read from Home
+  Assistant's recorder and sent to the one series as well, when the new entity
+  was not sent from here yet: from when the old entity went away (its last
+  recorded state, or when the integration first found it gone, whichever is
+  earlier), or from when the new entity was created if that is later; oldest
+  first, at the pace your minimum interval gives live readings (the power
+  sensors' own, if you send those more often), and before anything newer of
+  it. Those are your live readings arriving late: they count
+  against the day's allowance, and wait for the next day when it is spent.
+  Tag Historian is asked first how new its newest reading of the series is, and
+  nothing older than that is sent, so nothing is stored twice; if it cannot
+  say, nothing of the stretch is sent and `gaps_not_read_back` counts it.
+  `backfilled_from_recorder` on the "readings dropped" sensor counts what was
+  read back.
+
+  What the recorder no longer has cannot be read: it keeps a number of days
+  (`purge_keep_days`, ten unless you set another), and only the entities it
+  records. A stretch that began before those days is read as far back as they
+  go, and `gaps_not_read_back` counts it. It cannot be added afterwards either:
+  the history import only takes what is older than the first reading Tag
+  Historian received live (see [Import your history](#import-your-history)),
+  and for this series that is one of the old entity's. So is what a new entity
+  that you had already selected measured before you selected it: that one has
+  nothing read back, and the card says so.
+
+  The answer needs the entry to be running. During a reload it waits, up to
+  half a minute; for an entry that is disabled, or waiting for a new key, it
+  changes nothing and says so, and the card stays.
 - **No, they are two devices** changes nothing, and you are not asked about
   those two again.
 - **Ignore** is Home Assistant's own, and it keeps it, until you stop sending
@@ -658,10 +687,13 @@ from the recorder to fill a gap, and `restored_after_restart`, readings saved
 at the last stop and sent after it. `gaps_not_read_back` counts gaps, of one
 entity each, that the recorder could not be read for in ten tries, half a
 minute apart, or had not finished writing by then (it writes nothing until Home
-Assistant has started, and each try waits a minute for that), and the gap of a
-replaced entity that had not been read to its end when its card was answered
-([When you replace a device](#when-you-replace-a-device)); how many readings
-were in them nobody knows, so it is not part of the total. Live readings wait
+Assistant has started, and each try waits a minute for that), and three things
+about a replaced device ([When you replace a device](#when-you-replace-a-device)):
+the gap of the old entity, when the recorder held a reading of it that had not
+been read back when its card was answered; what the new entity measured before
+it was sent, when that began before the days the recorder keeps; and the same
+stretch when Tag Historian could not say what it already had of it. How many
+readings were in them nobody knows, so it is not part of the total. Live readings wait
 behind those tries.
 
 The counters keep their values across a reload, so fixing a Repairs card does

@@ -386,17 +386,18 @@ async def test_a_replaced_power_sensor_keeps_the_power_sensors_pace(
 # --------------------------------------------------------------------------
 
 
-async def test_what_the_new_entity_measured_before_the_answer_is_not_sent_and_the_old_watermark_is_not_its(
+async def test_what_the_new_entity_measured_before_the_answer_is_read_from_when_it_began_and_the_old_watermark_is_not_its(
     hass: HomeAssistant, server: TagHistorian, loaded, freezer, recorder
 ) -> None:
     """What the card says of it, held to the code.
 
-    The new entity is sent from when it is selected: the catch-up reads its
-    gap from there, not from the old entity's watermark and not from when the
-    new device was fitted. The history import is given the same line to stop
-    at; whether Tag Historian takes anything before it is its own line for
-    the tag - the first reading of the history, which is the old device's
-    once the two are one.
+    2026.16.0b1 sent the new entity from when it was selected, and said on
+    the card that what it had measured before could not be added. It is in
+    the recorder: the catch-up reads the new entity's gap from when the old
+    one went away - here from when the new device was fitted, an hour later -
+    and not from the old entity's watermark, which stays the old entity's.
+    The history import is given the same line to stop at
+    (tests/test_replaced_stretch.py has the rest of it).
     """
     old = register(hass, "old_meter")
     entry = await loaded(make_entry(hass, [old]))
@@ -408,8 +409,11 @@ async def test_what_the_new_entity_measured_before_the_answer_is_not_sent_and_th
     acknowledged = entry.runtime_data.forwarder._acked[old]
 
     remove(hass, old)
+    await wait(hass, freezer, 60)
+    await watch(hass, entry).async_scan()  # the look that finds it gone
     await wait(hass, freezer, 3600)
     new = register(hass, "new_meter", value="3")
+    fitted = dt_util.utcnow().timestamp()
     recorder.record(new, "3", dt_util.utcnow())
     for value in (4, 5):
         await report(hass, freezer, new, value, seconds=600)
@@ -417,21 +421,21 @@ async def test_what_the_new_entity_measured_before_the_answer_is_not_sent_and_th
     await wait(hass, freezer, 600)
     answered = dt_util.utcnow().timestamp()
     await answer_yes(hass, entry, old, new)
-    await wait(hass, freezer, 120)
 
     forwarder = entry.runtime_data.forwarder
-    assert server.values(NEW_TAG) == [101.0], "3, 4 and 5 are in the recorder, and not sent"
-    assert forwarder.history_boundary(new) == pytest.approx(answered, abs=5)
-    assert all(start.timestamp() >= answered - 5 for entity_id, start, _ in recorder.reads if entity_id == new)
+    assert forwarder.history_boundary(new) == pytest.approx(fitted, abs=5), "the import stops there"
+    await wait(hass, freezer, 120)
+
+    assert server.values(NEW_TAG) == [101.0, 3.0, 4.0, 5.0], "what the recorder has of it, once"
+    assert all(start.timestamp() >= fitted - 5 for entity_id, start, _ in recorder.reads if entity_id == new)
     assert [entity_id for entity_id, _, _ in recorder.reads if entity_id == old and _.timestamp() > answered] == []
     assert forwarder._acked[old] == acknowledged, "the old entity's watermark stays its own"
-    assert new not in forwarder._acked
 
     # And from the answer on, nothing is missed.
     await report(hass, freezer, new, 6)
     recorder.record(new, "6", dt_util.utcnow())
     await wait(hass, freezer, 2)
-    assert server.values(NEW_TAG) == [101.0, 6.0]
+    assert server.values(NEW_TAG) == [101.0, 3.0, 4.0, 5.0, 6.0]
     assert forwarder.history_boundary(new) is None, "acknowledged: Tag Historian's own line from here"
     nothing_dropped(hass, entry)
 

@@ -82,10 +82,12 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from itertools import islice
 from typing import Any, NamedTuple
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, Event, HassJob, HomeAssistant, State, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import (
     EventStateChangedData,
     async_call_later,
@@ -265,13 +267,21 @@ def _throttle_from(stamp: float) -> float:
     return second if stamp - second > END_OF_SECOND - 1e-6 else stamp
 
 
+_REMOVED = " (removed)"
+
+
 def _as_removed(entity_id: str) -> str:
     """The name what a start finds saved for an entity that is gone is kept under.
 
     One nothing else has (:meth:`StateForwarder.async_restore`), and where
     :meth:`StateForwarder.succeed` looks for the readings of a replaced entity.
     """
-    return f"{entity_id} (removed)"
+    return f"{entity_id}{_REMOVED}"
+
+
+def _removed_id(name: str) -> str | None:
+    """The entity id a name made by :func:`_as_removed` was made from, if it is one."""
+    return name.removesuffix(_REMOVED) if name.endswith(_REMOVED) else None
 
 
 class Queued(NamedTuple):
@@ -444,6 +454,32 @@ class StateForwarder:
         # (:meth:`succeed`). What is held of such an entity is not selected at
         # the next start, so nothing of it can be left for that start to read.
         self._succeeded: dict[str, str] = {}
+        # {the name the saved things of an entity that is gone are kept under:
+        # its entity id}, for those still selected (:meth:`async_restore`).
+        # What it recorded up to its going is read back under that name, from
+        # the recorder's states of that id, into the tag that id sends to.
+        self._removed: dict[str, str] = {}
+        # Up to where a pass of this run has read each of those: nothing more
+        # is recorded of an entity that is gone, and its watermark only moves
+        # as what was read is delivered.
+        self._removed_read: dict[str, float] = {}
+        # The tags a pass found readings of entities no longer sent held for.
+        self._predecessors: frozenset[str] = frozenset()
+        # {an entity that took a replaced one's place: when the stretch began
+        # in which it measured and was not sent} (:meth:`succeed`). Its gap is
+        # read back from there - or from Tag Historian's newest reading of its
+        # tag, when that is newer, which is asked first
+        # (:meth:`_async_settle_doubt`): the tag is one it did not write to
+        # until now, and may hold more than this forwarder knows of.
+        self._joined: dict[str, float] = {}
+        # The same, of this run's own answers: for the forwarder the reload
+        # builds, and not a doubt of this one's.
+        self._joining: dict[str, float] = {}
+        # {a replaced entity, by the name its gap is kept under: (the newest
+        # reading the recorder held of that gap and no pass had read back
+        # when its card was answered, its successor)}. Counted when this
+        # forwarder stops, if still not read (:meth:`_count_owed`).
+        self._owed: dict[str, tuple[float, str]] = {}
         # Per entity, the timestamp of the newest reading Tag Historian has
         # answered for - delivered, or refused for good (a 422, a 403).
         # Everything up to it is accounted for; a gap is what lies between it
@@ -681,16 +717,39 @@ class StateForwarder:
             acked[entity_id] = max(float(stamp), acked.get(entity_id, float("-inf")))
         clean = bool(saved.get("clean"))
         self._acked = acked
-        self._since = {
+        since = {
             renamed.get(entity_id, entity_id): stamp
             for entity_id, stamp in _floats(saved.get("since")).items()
-            if renamed.get(entity_id, entity_id) in self._entity_ids and stamp <= now
+            if stamp <= now
+        }
+        # An entity that is gone and still selected - removed, its card not
+        # answered yet, or never offered one. What it recorded up to its going
+        # and this integration has not sent is still its gap, and is read back
+        # like any other (:meth:`_async_backfill`), under the name its saved
+        # things are kept by: found gone at this start, or at an earlier one.
+        self._removed = {
+            name: entity_id
+            for name in {*acked, *since}
+            if (entity_id := _removed_id(name)) is not None and entity_id in self._entity_ids
+        }
+        self._since = {
+            name: stamp
+            for name, stamp in since.items()
+            if name in self._entity_ids or name in self._removed
         }
         for entity_id in self._entity_ids:
             if entity_id not in acked:
                 # Before the save below: killed before the next one, the run
                 # after this still knows.
                 self._since.setdefault(entity_id, now)
+        # The stretch a replaced entity's successor measured in before it was
+        # sent (:meth:`succeed`): its gap begins there, once Tag Historian has
+        # said how new its newest reading of the tag is.
+        for entity_id, stamp in _floats(saved.get("joined")).items():
+            entity_id = renamed.get(entity_id, entity_id)
+            if entity_id in self._entity_ids and entity_id not in acked and stamp <= now:
+                self._joined[entity_id] = stamp
+                self._since[entity_id] = min(stamp, self._since.get(entity_id, now))
 
         items = saved.get("queue" if clean else "held")
         restored = [
@@ -1058,6 +1117,7 @@ class StateForwarder:
         self._sealed = True
         self._cancel_timer()
         self._paused = False
+        self._count_owed()
         kept = [
             self._for_successor(item)
             for item in self._backfill
@@ -1088,6 +1148,24 @@ class StateForwarder:
         # requeued - has to be counted rather than parked in a buffer that no
         # longer has anything to flush it.
         self._closed = True
+
+    def _count_owed(self) -> None:
+        """What was never read back of a replaced entity's gap, now that nobody will read it."""
+        owed, self._owed = self._owed, {}
+        for name, (until, successor) in owed.items():
+            if (self._newest_accounted(name) or float("-inf")) >= until:
+                continue  # the pass got to it after all, and it is kept
+            entity_id = _removed_id(name) or name
+            self.stats.gaps_not_read += 1
+            self.stats.last_error = (
+                f"{entity_id} was replaced before everything recorded of it had been read back"
+            )
+            LOGGER.warning(
+                "Tag Historian: %s was replaced by %s before everything the recorder holds "
+                "of it had been read back; readings it missed during an outage may not be sent",
+                entity_id,
+                successor,
+            )
 
     def _count_shutdown_loss(self, lost: int) -> None:
         self.stats.dropped_shutdown += lost
@@ -1130,7 +1208,7 @@ class StateForwarder:
             "queue": saved if clean else [],
             # How the next run finds an entity renamed in between (renames.py).
             "registry_ids": self._registry_ids_of(
-                {*self._acked, *self._since, *doubt, *(item[0] for item in saved)}
+                {*self._acked, *self._since, *self._joining, *doubt, *(item[0] for item in saved)}
             ),
             "saved_at": dt_util.utcnow().isoformat(),
             "stopped_at": dt_util.utcnow().isoformat() if clean else None,
@@ -1143,6 +1221,11 @@ class StateForwarder:
             "doubt_old": self._doubt_old,
             "suspect": list(self._suspect[:2]) if self._suspect is not None else None,
             "since": {e: s for e, s in self._since.items() if e not in self._acked},
+            # Of a replaced entity's successor: where the stretch it was not
+            # sent in began, until Tag Historian has been asked about its tag.
+            "joined": {
+                e: s for e, s in {**self._joined, **self._joining}.items() if e not in self._acked
+            },
             "save_every": WATERMARK_SAVE_SECONDS,
             "daily_limit": self.daily_limit,
             "counters": {name: getattr(self.stats, name) for name in SAVED_COUNTERS},
@@ -1389,7 +1472,15 @@ class StateForwarder:
             self._enqueue(state, value)
 
     @callback
-    def succeed(self, old: str, new: str) -> None:
+    def succeed(
+        self,
+        old: str,
+        new: str,
+        *,
+        sent: str | None = None,
+        since: float | None = None,
+        unread_until: float | None = None,
+    ) -> None:
         """``old`` was replaced by ``new`` (replacements.py): what is held of it goes where ``new`` is sent.
 
         Called when the card's "Yes" has been answered by Tag Historian and
@@ -1425,7 +1516,33 @@ class StateForwarder:
         And what the catch-up has NOT read of the old entity's gap by now will
         not be read at all: a pass cut off by the reload, or one still waiting
         its turn. That is counted (``gaps_not_read``), once, rather than
-        missing with every counter at zero.
+        missing with every counter at zero - when this forwarder stops, and
+        only if the recorder did hold a reading of it that was not read back
+        by then: ``unread_until`` is the newest of those
+        (:meth:`async_unread_of`), asked for by the caller just before. It
+        used to be counted whenever a pass was running or waiting at all,
+        which one is for many reasons that have nothing to do with the old
+        entity - another entity's reading the full buffer let go of, a start
+        that has not reached Tag Historian yet.
+
+        THE STRETCH IN BETWEEN. From the old entity going away to this answer
+        - hours, or months for a card that was ignored - the new one measured
+        and was not selected, so nothing of it was sent; and the history
+        import will not bring it, because it is newer than the first live
+        reading of the history it has just become part of. ``since`` is when
+        that stretch began, and the new entity's gap is read back from there
+        by the forwarder the reload builds, like any gap: from the recorder,
+        oldest first, at the pace of a live reading, counted against the
+        day's allowance, before any live reading of it
+        (:meth:`_async_backfill`). ``sent`` is the id the new entity is
+        selected under, when it was renamed while Tag Historian was asked.
+        Not for a new entity that is selected already: it has a watermark of
+        its own, and what is older than that is not this forwarder's to send.
+
+        What the recorder no longer holds of that stretch cannot be read: it
+        keeps a number of days. A stretch that began before them is counted
+        (``gaps_not_read``). Without a recorder nothing is read back of
+        anything, here as everywhere, and nothing is counted.
         """
         if self._closed or self._sealed or old == new:
             return
@@ -1440,21 +1557,131 @@ class StateForwarder:
         for held in (self._queue, self._backfill):
             for index, item in enumerate(held):
                 held[index] = self._for_successor(item)
-        if (
-            old in self._entity_ids
-            and history.recorder_ready(self.hass)
-            and (old in self._unread or self._backfill_wanted or self._holding)
+        if unread_until is not None:
+            self._owed[self._name_of(old)] = (unread_until, new)
+        sent = sent or new
+        if since is None or sent in self._entity_ids or not history.recorder_ready(self.hass):
+            return
+        # Not from before the newest reading there is of the old entity: the
+        # one history goes on from it.
+        names = (old, _as_removed(old))
+        known = [
+            item.timestamp
+            for item in [*self._queue, *self._backfill, *(self._inflight or [])]
+            if item.entity_id in names
+        ]
+        known.extend(self._acked[name] for name in names if name in self._acked)
+        start = max([since, *known])
+        self._joining[sent] = start
+        now = dt_util.utcnow().timestamp()
+        keep_days = history.recorder_keep_days(self.hass)
+        if keep_days is None or start >= now - keep_days * 86400:
+            return
+        self.stats.gaps_not_read += 1
+        self.stats.last_error = (
+            f"not all of what {sent} measured before it was sent can be read back: "
+            f"the recorder keeps {keep_days} days"
+        )
+        self._save_within(LOSS_SAVE_SECONDS)
+        LOGGER.warning(
+            "Tag Historian: %s has measured since %s went away, and the recorder keeps %s days: "
+            "what is older than that cannot be read back, and is not sent",
+            sent,
+            old,
+            keep_days,
+        )
+
+    def _name_of(self, entity_id: str) -> str:
+        """The name this run keeps the watermark and the gap of a selected entity under."""
+        removed = _as_removed(entity_id)
+        return removed if removed in self._removed else entity_id
+
+    async def async_unread_of(self, entity_id: str) -> float | None:
+        """The newest reading the recorder holds of an entity's gap that has not been read back.
+
+        None when there is none - nothing was missed, or all of it is read
+        back already and held, or there is no recorder. For the answer to a
+        replaced entity's card (:meth:`succeed`): after it nobody reads that
+        entity's gap again. Judged as a pass would judge it, the interval
+        included, and nothing is queued.
+        """
+        name = self._name_of(entity_id)
+        if not history.recorder_ready(self.hass) or (
+            name not in self._removed and name not in self._entity_ids
         ):
-            self.stats.gaps_not_read += 1
-            self.stats.last_error = (
-                f"{old} was replaced before everything recorded of it had been read back"
-            )
-            LOGGER.warning(
-                "Tag Historian: %s was replaced by %s before everything the recorder holds "
-                "of it had been read back; readings it missed during an outage may not be sent",
-                old,
-                new,
-            )
+            return None
+        now = dt_util.utcnow().timestamp()
+        start, end, acked, _held = self._gap(name, now)
+        if end <= start:
+            return None
+        try:
+            return await self._async_newest_in_gap(name, start, end, acked)
+        except Exception:  # not read: nobody can say there was nothing
+            LOGGER.exception("Tag Historian could not read the recorder for %s", entity_id)
+            return end
+
+    async def _async_newest_in_gap(
+        self, name: str, start: float, end: float, acked: float | None
+    ) -> float | None:
+        recorded_as = self._recorded_as(name)
+        last: float | None = None
+        last_value: float | None = None
+        if acked is not None:
+            last, last_value = self._pace_after(name, acked)
+        pace = history.Pace(self._interval_for(recorded_as), last, last_value)
+        source = await history.async_source(self.hass, recorded_as, self._send_as.get(recorded_as))
+        window = timedelta(hours=RECORDER_WINDOW_HOURS)
+        cursor = datetime.fromtimestamp(start, UTC)
+        stop = datetime.fromtimestamp(end, UTC)
+        newest: float | None = None
+        while cursor < stop:
+            window_end = min(cursor + window, stop)
+            for state in await history.async_states(
+                self.hass, source, cursor - timedelta(microseconds=1), window_end
+            ):
+                stamp = state.last_updated.timestamp()
+                if stamp <= start or stamp >= end or stamp < cursor.timestamp():
+                    continue
+                value = recorded_state_value(state.entity_id, state.state)
+                if value is None:
+                    continue
+                for reading, _value, _went in pace.take(state, value):
+                    newest = reading.last_updated.timestamp()
+            cursor = window_end
+        if pace.waiting is not None:
+            newest = pace.waiting[0].last_updated.timestamp()
+        return newest
+
+    def _gap(self, name: str, now: float) -> tuple[float, float, float | None, float | None]:
+        """Where an entity's gap begins and ends, its watermark, and its oldest held reading."""
+        acked = self._newest_accounted(name)
+        start = acked if acked is not None else self._since.get(name, self._listening_since)
+        held = self._oldest_held(name)
+        end = held if held is not None else now
+        if name in self._removed:
+            start = max(start, self._removed_read.get(name, start))
+            end = min(end, self._gone_by(name, now))
+        return start, end, acked, held
+
+    def _recorded_as(self, entity_id: str) -> str:
+        """The entity id the recorder has this entity's states under, and Home Assistant its state."""
+        return self._removed.get(entity_id, entity_id)
+
+    def _tag_of(self, entity_id: str) -> str:
+        """The entity whose tag this one's readings belong to: its own, or the one it is sent as."""
+        recorded_as = self._recorded_as(entity_id)
+        return self._send_as.get(recorded_as, recorded_as)
+
+    def _target(self, entity_id: str) -> str:
+        """The entity whose tag a reading of this one is encoded for now."""
+        if (target := self._succeeded.get(entity_id)) is not None:
+            return target
+        return self._tag_of(entity_id)
+
+    def _sent_as(self, entity_id: str) -> str:
+        """What :class:`Queued` keeps of that: nothing, when it is the entity's own tag."""
+        target = self._target(entity_id)
+        return "" if target == entity_id else target
 
     def _for_successor(self, item: Queued) -> Queued:
         """A reading of a replaced entity, encoded for the tag its successor is sent to."""
@@ -1477,7 +1704,7 @@ class StateForwarder:
         # and an entity without a friendly name should not be given one. The
         # state class and last reset too, which make a meter a meter there.
         line = encode_point(
-            self._send_as.get(entity_id, entity_id),
+            self._target(entity_id),
             value,
             stamp,
             state.attributes.get("unit_of_measurement"),
@@ -1498,7 +1725,7 @@ class StateForwarder:
                 entity_id,
                 stamp.timestamp(),
                 line,
-                self._send_as.get(entity_id, ""),
+                self._sent_as(entity_id),
                 self._last_sent[entity_id].timestamp(),
                 value,
             )
@@ -1771,7 +1998,9 @@ class StateForwarder:
         watermark past the part of the gap not read yet, and a restart then
         would leave that part out for good.
         """
-        todo = list(self._entity_ids)
+        # What an entity that is gone recorded up to its going, as well
+        # (:meth:`async_restore`).
+        todo = [*self._entity_ids, *self._removed]
         self._unread = set(todo)
         try:
             for attempt in range(RECORDER_TRIES):
@@ -1810,6 +2039,7 @@ class StateForwarder:
                 self.stats.last_error = "the recorder has not written what it was handed"
                 self._save_within(LOSS_SAVE_SECONDS)
         began = dt_util.utcnow().timestamp()
+        self._predecessors = self._held_for_others()
         failed: list[str] = []
         for entity_id in entity_ids:
             if self._closed:
@@ -1875,20 +2105,21 @@ class StateForwarder:
         # answered for, or already read back and waiting to go - a second pass
         # while the first one's readings are still held must not read them
         # again.
-        acked = self._newest_accounted(entity_id)
-        start = acked
-        if start is None:
-            start = self._since.get(entity_id, self._listening_since)
+        start, end, acked, held = self._gap(entity_id, began)
         doubtful = self._doubtful_until.get(entity_id)
         if doubtful is not None and self._doubt_old:
             # Counted, not sent, and nobody knows since when: a day of it.
             start = max(start, doubtful - RECORDER_WINDOW_HOURS * 3600)
-        held = self._oldest_held(entity_id)
-        end = held if held is not None else began
+        if entity_id not in self._removed and self._behind_a_predecessor(entity_id):
+            # Read when what is held of the entity it replaced has gone: this
+            # one's stretch is newer than that, and the tag is one history.
+            return
         if end > start:
             found = await self._async_backfill_entity(
                 entity_id, start, end, held is not None, throttle_from=acked
             )
+            if entity_id in self._removed and not self._closed:
+                self._removed_read[entity_id] = end
             if not (found or self._closed) and acked is None and held is None:
                 # An entity that has never reported: not all of it again at
                 # every start, for as long as it never does. A whole second, as
@@ -1897,14 +2128,54 @@ class StateForwarder:
                 self._since[entity_id] = max(start, math.ceil(end) - 1)
         self._end_doubtful(entity_id)
 
+    def _gone_by(self, name: str, now: float) -> float:
+        """Until when the recorder's states of that id are those of the entity that is gone.
+
+        Until now, while nothing else has its id. And when something has -
+        the replaced meter whose successor was given its id - until that one
+        was created: from then on the states are the successor's.
+        """
+        successor = er.async_get(self.hass).async_get(self._removed[name])
+        return now if successor is None else min(now, successor.created_at.timestamp())
+
+    def _held_for_others(self) -> frozenset[str]:
+        """The tags that readings of entities no longer sent are still held for, from an earlier run.
+
+        That is what was held of a replaced entity when its card was answered
+        (:meth:`succeed`), kept through the reload and encoded for its
+        successor's tag. Only an earlier run leaves such a reading, so only
+        that part of the buffer is looked at.
+        """
+        restored = sum(self._segments)
+        if not restored:
+            return frozenset()
+        selected = set(self._entity_ids)
+        return frozenset(
+            item.encoded_for
+            for item in islice(self._queue, restored)
+            if item.entity_id not in selected
+        )
+
+    def _behind_a_predecessor(self, entity_id: str) -> bool:
+        """Whether what is held of the entity this one replaced has yet to go.
+
+        It is older than anything this entity measured since, and goes first:
+        the pass that follows its delivery (:meth:`_tidy_segments`) reads this
+        one's gap, before any live reading of it is sent. As the pass found
+        the buffer when it began: nothing is added to that part of it
+        meanwhile, and what leaves it brings another pass.
+        """
+        return self._tag_of(entity_id) in self._predecessors
+
     async def _async_count_same_second(self, entity_id: str) -> None:
         """Readings made within the second of Tag Historian's newest, of which it may have only one."""
         if entity_id not in self._same_second:
             return
         second, acked, held = self._same_second[entity_id]
-        source = await history.async_source(self.hass, entity_id, self._send_as.get(entity_id))
+        recorded_as = self._recorded_as(entity_id)
+        source = await history.async_source(self.hass, recorded_as, self._send_as.get(recorded_as))
         begin = datetime.fromtimestamp(second, UTC)
-        interval = self._interval_for(entity_id)
+        interval = self._interval_for(recorded_as)
         states = await history.async_states(
             self.hass,
             source,
@@ -1971,11 +2242,12 @@ class StateForwarder:
         found = 0
         # A power sensor sent more often live is caught up at the same pace,
         # so a gap an outage left has the readings Loads looks for.
-        pace = history.Pace(self._interval_for(entity_id), last, last_value)
+        recorded_as = self._recorded_as(entity_id)
+        pace = history.Pace(self._interval_for(recorded_as), last, last_value)
         # Where the recorder keeps this entity's history: its id - or, for one
         # renamed onto an id that had a history of its own while the rename
         # waits to be settled, its old id up to the rename (history.py).
-        source = await history.async_source(self.hass, entity_id, self._send_as.get(entity_id))
+        source = await history.async_source(self.hass, recorded_as, self._send_as.get(recorded_as))
 
         while cursor < stop and not self._closed:
             window_end = min(cursor + window, stop)
@@ -2038,7 +2310,9 @@ class StateForwarder:
             return 0
         state, value = waiting
         doubtful = self._doubtful_until.get(entity_id, float("-inf"))
-        if up or state.last_updated.timestamp() <= doubtful:
+        # An entity that is gone has no newer reading to come that could take
+        # this one's place: it is the one it ended on.
+        if up or state.last_updated.timestamp() <= doubtful or entity_id in self._removed:
             return await self._async_read_back(entity_id, state, value, due)
         self._hold_trailing(
             # Under its id as it is now; it may be recorded under a former one.
@@ -2079,7 +2353,7 @@ class StateForwarder:
                 entity_id,
                 stamp,
                 encode_point(
-                    self._send_as.get(entity_id, entity_id),
+                    self._target(entity_id),
                     value,
                     state.last_updated,
                     state.attributes.get("unit_of_measurement"),
@@ -2087,7 +2361,7 @@ class StateForwarder:
                     state.attributes.get("state_class"),
                     state.attributes.get("last_reset"),
                 ),
-                self._send_as.get(entity_id, ""),
+                self._sent_as(entity_id),
                 went,
                 value,
             )
@@ -2134,7 +2408,7 @@ class StateForwarder:
     @property
     def _in_doubt(self) -> bool:
         """Whether something may have been stored already, and Tag Historian is to be asked first."""
-        return self._doubt_all or bool(self._doubt)
+        return self._doubt_all or bool(self._doubt) or bool(self._joined)
 
     @callback
     def _on_flush_due(self, _now: object) -> None:
@@ -2384,9 +2658,10 @@ class StateForwarder:
         asked = {(entity_id, sent_as or entity_id) for entity_id, (_, sent_as, _) in doubt.items()}
         pairs: set[tuple[str, str]] = set()
         if whole:
-            pairs = {(e, self._send_as.get(e, e)) for e in {*self._entity_ids, *self._acked}}
+            pairs = {(e, self._tag_of(e)) for e in {*self._entity_ids, *self._acked}}
             pairs |= {(item.entity_id, item.encoded_for) for item in self._queue}
-        answers = {pair: self._stored(newest, pair[1]) for pair in asked | pairs}
+        joined = {(e, self._tag_of(e)) for e in self._joined}
+        answers = {pair: self._stored(newest, pair[1]) for pair in asked | pairs | joined}
         now = dt_util.utcnow().timestamp()
         if newest is not None and not all(known for known, _ in answers.values()):
             self._settle_failures += 1
@@ -2435,8 +2710,10 @@ class StateForwarder:
         for pair in pairs:
             entity_id, target = pair
             known, at = answers[pair]
-            selected = entity_id in self._entity_ids
-            current = target == self._send_as.get(entity_id, entity_id)
+            # One that is gone and still selected is read back like one that
+            # is there (:meth:`async_restore`).
+            selected = entity_id in self._entity_ids or entity_id in self._removed
+            current = target == self._tag_of(entity_id)
             if not known:
                 if self._doubt_until:
                     before_unknown[pair] = self._doubt_until
@@ -2477,6 +2754,7 @@ class StateForwarder:
         for entity_id, (stamp, _sent_as, _count) in doubt.items():
             if entity_id in unknown and stamp > self._acked.get(entity_id, float("-inf")):
                 self._acked[entity_id] = stamp
+        self._settle_joined(answers)
         if not recorder:
             for at, acked, held in self._same_second.values():
                 self._count_mid_write(len(held) - (0 if acked >= at else 1))
@@ -2498,6 +2776,42 @@ class StateForwarder:
         if self._backfill_wanted:
             self._request_backfill()
         return True
+
+    def _settle_joined(self, answers: dict[tuple[str, str], tuple[bool, float | None]]) -> None:
+        """Where the gap of a replaced entity's successor begins, now Tag Historian has answered.
+
+        At the start of the stretch it measured in and was not sent
+        (:meth:`succeed`) - unless Tag Historian's newest reading of the tag
+        is newer than that. Then something else has written there since: the
+        entity itself, selected once before, or another source of the tag the
+        two were merged into. What is no newer than that is not read: the
+        live path does not deduplicate, and Tag Historian judges a reading
+        older than a tag's newest by its deadband against that newest one,
+        not against its neighbours in time - it may keep it or not.
+
+        And where Tag Historian cannot say, nothing of the stretch is sent: it
+        is counted (``gaps_not_read``), as everything nobody can say about is.
+        """
+        now = dt_util.utcnow().timestamp()
+        joined, self._joined = self._joined, {}
+        for entity_id, start in joined.items():
+            if entity_id in self._acked:
+                continue  # settled with everything else after a crash, above
+            known, at = answers[entity_id, self._tag_of(entity_id)]
+            if not known:
+                self._since[entity_id] = now
+                self.stats.gaps_not_read += 1
+                self.stats.last_error = (
+                    f"what {entity_id} measured before it was sent was not read back"
+                )
+                LOGGER.warning(
+                    "Tag Historian could not say how new its newest reading of %s is; what the "
+                    "recorder holds of it from before it was sent is not sent",
+                    entity_id,
+                )
+            elif at is not None and at + END_OF_SECOND > self._since.get(entity_id, start):
+                # To the second it is sent in: all of that second.
+                self._since[entity_id] = min(now, at + END_OF_SECOND)
 
     def _ask_again(self, seconds: float) -> None:
         if self._stopping:

@@ -303,9 +303,15 @@ REPLACE_DEVICE_URL: Final = "https://taghistorian.com/docs/replace-device"
 
 # How long after an entry is set up the first look for replaced devices is
 # taken, and how often from then on. Unhurried: the offer is about years of
-# history, and nothing is lost while it waits.
+# history, and what the new device measures while it waits is read back from
+# the recorder when it is answered - as far back as the recorder keeps it.
 REPLACEMENT_FIRST_SCAN_SECONDS: Final = 300
 REPLACEMENT_SCAN_MINUTES: Final = 15
+
+# How long the card's "Yes" waits for its entry to be running: a reload under
+# way - an option changed, an entity renamed - is over in seconds. An entry
+# that is disabled, or waits for a new key, is not waited for at all.
+REPLACEMENT_ENTRY_WAIT_SECONDS: Final = 30
 
 # How long an entity has to have been unavailable before another may be taken
 # for its successor. A plug pulled for the evening, a hub restarting and a
