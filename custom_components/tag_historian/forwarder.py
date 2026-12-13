@@ -265,6 +265,15 @@ def _throttle_from(stamp: float) -> float:
     return second if stamp - second > END_OF_SECOND - 1e-6 else stamp
 
 
+def _as_removed(entity_id: str) -> str:
+    """The name what a start finds saved for an entity that is gone is kept under.
+
+    One nothing else has (:meth:`StateForwarder.async_restore`), and where
+    :meth:`StateForwarder.succeed` looks for the readings of a replaced entity.
+    """
+    return f"{entity_id} (removed)"
+
+
 class Queued(NamedTuple):
     """One encoded reading, with what the acknowledged-watermark needs to know about it."""
 
@@ -431,6 +440,10 @@ class StateForwarder:
         # then reach Tag Historian in time order, which is what lets
         # ``_acked`` be a watermark rather than a guess.
         self._backfill: deque[Queued] = deque()
+        # {an entity that was replaced: the tag its successor is sent to}
+        # (:meth:`succeed`). What is held of such an entity is not selected at
+        # the next start, so nothing of it can be left for that start to read.
+        self._succeeded: dict[str, str] = {}
         # Per entity, the timestamp of the newest reading Tag Historian has
         # answered for - delivered, or refused for good (a 422, a 403).
         # Everything up to it is accounted for; a gap is what lies between it
@@ -646,7 +659,7 @@ class StateForwarder:
         # it is neither taken for the successor's nor sent to its tag.
         renamed.update(
             {
-                entity_id: f"{entity_id} (removed)"
+                entity_id: _as_removed(entity_id)
                 for entity_id in removed_since(self.hass, saved_ids)
                 if entity_id in self._entity_ids
             }
@@ -1034,13 +1047,27 @@ class StateForwarder:
         The backfill's read-ahead is not saved: those readings are still in the
         recorder and still past the watermark, so the next start reads them
         again. (:meth:`_may_forfeit` is what keeps the second half true.)
+
+        Except those of an entity that was replaced (:meth:`succeed`). The
+        next start does not select it, so nobody reads its gap again: what was
+        read back of it is saved with the buffer, in front - it is older than
+        anything of that entity in there - and sent like a reading held.
         """
         if self._closed:
             return
         self._sealed = True
         self._cancel_timer()
         self._paused = False
+        kept = [
+            self._for_successor(item)
+            for item in self._backfill
+            if item.entity_id in self._succeeded
+        ]
         self._backfill.clear()
+        if kept:
+            self._queue.extendleft(reversed(kept))
+            if self._segments:
+                self._segments[0] += len(kept)
 
         if self._queue:
             if self._store is None or not await self._async_save(clean=True):
@@ -1382,6 +1409,23 @@ class StateForwarder:
 
         The readings stay the old entity's own here - its watermark, its place
         in the order - and a batch on the wire goes as it is.
+
+        Two more places hold readings of the old entity, and both were missed:
+
+        * a start that finds the old entity gone keeps what was saved for it
+          under a name of its own (:meth:`async_restore`). A restart or any
+          options change between the device going and the answer is enough,
+          and the held reading then went out under the old name after all;
+
+        * what the catch-up has read back from the recorder and not delivered
+          yet. A stop does not save that, because the next start reads it
+          again - but the next start does not select the old entity. It is
+          kept from here on (:meth:`_async_save_rest`).
+
+        And what the catch-up has NOT read of the old entity's gap by now will
+        not be read at all: a pass cut off by the reload, or one still waiting
+        its turn. That is counted (``gaps_not_read``), once, rather than
+        missing with every counter at zero.
         """
         if self._closed or self._sealed or old == new:
             return
@@ -1392,13 +1436,33 @@ class StateForwarder:
             self._last_sent[old] = state.last_updated
             self._enqueue(state, value)
         target = self._send_as.get(new, new)
+        self._succeeded[old] = self._succeeded[_as_removed(old)] = target
         for held in (self._queue, self._backfill):
             for index, item in enumerate(held):
-                if item.entity_id != old or item.encoded_for == target:
-                    continue
-                line = retag_line(item.line, item.encoded_for, target)
-                if line is not None:
-                    held[index] = item._replace(line=line, sent_as=target)
+                held[index] = self._for_successor(item)
+        if (
+            old in self._entity_ids
+            and history.recorder_ready(self.hass)
+            and (old in self._unread or self._backfill_wanted or self._holding)
+        ):
+            self.stats.gaps_not_read += 1
+            self.stats.last_error = (
+                f"{old} was replaced before everything recorded of it had been read back"
+            )
+            LOGGER.warning(
+                "Tag Historian: %s was replaced by %s before everything the recorder holds "
+                "of it had been read back; readings it missed during an outage may not be sent",
+                old,
+                new,
+            )
+
+    def _for_successor(self, item: Queued) -> Queued:
+        """A reading of a replaced entity, encoded for the tag its successor is sent to."""
+        target = self._succeeded.get(item.entity_id)
+        if target is None or item.encoded_for == target:
+            return item
+        line = retag_line(item.line, item.encoded_for, target)
+        return item if line is None else item._replace(line=line, sent_as=target)
 
     @callback
     def _enqueue(self, state: State, value: float) -> None:

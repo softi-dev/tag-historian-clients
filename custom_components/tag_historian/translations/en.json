@@ -160,7 +160,8 @@
       "key_rejected": "Tag Historian no longer accepts this integration's API key. Enter a new one through the re-authentication card, then try again.",
       "import_cannot_connect": "Could not reach Tag Historian to start the import. Try again in a moment.",
       "import_key_not_checked": "Tag Historian could not check this integration's key just now, so the import did not start. This says nothing about the key itself. Try again in a minute.",
-      "import_unavailable": "Tag Historian answered, but could not start the import just now. Try again in a minute."
+      "import_unavailable": "Tag Historian answered, but could not start the import just now. Try again in a minute.",
+      "selection_changed": "The selection was changed while this dialog was open - an entity was renamed in Home Assistant, or a card about a replaced device was answered - so nothing was saved: saving would have put the earlier selection back. Open Configure again to start from the selection as it is now."
     }
   },
   "issues": {
@@ -262,7 +263,8 @@
         "abort": {
           "carry_unavailable": "Tag Historian could not do this just now, so nothing was changed - it could not be reached or did not take the request. If Home Assistant has also asked for this integration's key again, the key was refused - give it a new one first. Try again from this card later.",
           "carry_refused": "Tag Historian refused, and nothing was changed. It said:\n\n{message}",
-          "no_longer_applies": "This no longer applies, so nothing was changed and this card has been removed. Either {old} reports again or is no longer sent from here, or {new} is gone, has stopped reporting, or is no longer the only entity that could have replaced it. If the two fit again, the card comes back."
+          "no_longer_applies": "This no longer applies, so nothing was changed and this card has been removed. Either {old} reports again or is no longer sent from here, or {new} is gone, has stopped reporting, or is no longer the only entity that could have replaced it. If the two fit again, the card comes back.",
+          "not_now_still_ignored": "This does not apply just now, so nothing was changed. Either {old} reports again, or {new} is gone, has stopped reporting, or is no longer the only entity that could have replaced it. You had ignored this card, and it stays ignored; if the two fit again, it can be answered then."
         }
       }
     }

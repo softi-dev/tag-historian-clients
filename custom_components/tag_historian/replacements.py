@@ -36,7 +36,9 @@ card is answered:
 * "No" is remembered (the pair is never offered again) and changes nothing.
 * Ignoring the card is Home Assistant's own dismissal, which it keeps. A
   dismissed card is never deleted from here, because deleting it would forget
-  the dismissal and the next scan would raise it anew.
+  the dismissal and the next scan would raise it anew. Not by a scan, and not
+  by opening it at a moment when its pair is not one (the new device's hub
+  restarting): the dialog then says so and leaves the card as it was.
 
 A card whose pair is no longer one - the old entity reports again - is
 removed, unless it was dismissed. A dismissed card is removed only when its old
@@ -48,7 +50,17 @@ dismissed one may be months behind and can still be opened. So opening the
 card, and "Yes" itself, look again (ReplacementWatch.async_is_pair): the old
 entity must still be sent and gone, the new one still there and reporting, and
 still its one successor. If not, nothing is asked of Tag Historian, nothing is
-changed, the dialog says so, and the card is removed.
+changed, the dialog says so, and the card is removed - unless it was dismissed
+and its old entity is still sent, as above.
+
+And "Yes" takes a round trip to Tag Historian. The new entity is found again
+by its registry id when the answer is back: renamed in Home Assistant
+meanwhile, it is the entity as it is called now that is sent, into the tag
+that was just given the name the card asked for, and the rename handling
+(renames.py) settles the rest as for any renamed entity.
+
+A watch that has been stopped - its entry unloaded or removed - raises nothing
+more, even if a scan of it was waiting for its save at that moment.
 
 WHAT IS NOT DONE. Nothing is changed in Home Assistant: its statistics stay
 tied to the entity ids they were recorded under, and its Energy dashboard is
@@ -293,6 +305,7 @@ class ReplacementWatch:
         self._entry = entry
         self._data = data
         self._store = _store(hass, entry)
+        self._stopped = False
 
     @callback
     def async_start(self) -> CALLBACK_TYPE:
@@ -312,6 +325,7 @@ class ReplacementWatch:
         def _stop() -> None:
             for cancel in stop:
                 cancel()
+            self._stopped = True
             self.hass.data.get(_WATCHES, {}).pop(self._entry.entry_id, None)
 
         return _stop
@@ -352,6 +366,15 @@ class ReplacementWatch:
         pairs = self._pairs(dt_util.utcnow())
         if repr(self._data) != before:
             await self._store.async_save(self._data)
+            # A scan is a task of Home Assistant's, not of the entry: an
+            # unload or a removal while it waited here does not cancel it.
+            if self.hass.config_entries.async_get_entry(self._entry.entry_id) is None:
+                # Removed, and what was kept with it (async_forget_replacements):
+                # what was just written is nobody's.
+                await self._store.async_remove()
+                return []
+            if self._stopped:
+                return []  # the watch the reload started speaks from here on
 
         current = set()
         for old, new, meter in pairs:
@@ -541,13 +564,28 @@ class EntityReplacedRepairFlow(RepairsFlow):
         one may be gone: to carry the history then would rename a living tag
         and stop sending a working entity.
         """
-        if self.hass.config_entries.async_get_entry(self._entry.entry_id) is not None and await (
+        entry = self.hass.config_entries.async_get_entry(self._entry.entry_id)
+        if entry is not None and await (
             await _async_watch(self.hass, self._entry)
         ).async_is_pair(self._old, self._new):
             return None
-        ir.async_delete_issue(
-            self.hass, DOMAIN, replaced_issue_id(self._entry, self._old, self._new)
-        )
+        issue_id = replaced_issue_id(self._entry, self._old, self._new)
+        issue = ir.async_get(self.hass).async_get_issue(DOMAIN, issue_id)
+        if (
+            issue is not None
+            and issue.dismissed_version is not None
+            and entry is not None
+            and self._old in entry.options.get(CONF_ENTITIES, [])
+        ):
+            # The rule the scan goes by: a dismissed card is kept while its
+            # old entity is sent. Deleted here, the dismissal went with it,
+            # and the next scan that found the pair again raised the card
+            # anew - opened in a bad moment, an ignored card came back.
+            return self.async_abort(
+                reason="not_now_still_ignored",
+                description_placeholders={"old": self._old, "new": self._new},
+            )
+        ir.async_delete_issue(self.hass, DOMAIN, issue_id)
         return self.async_abort(
             reason="no_longer_applies",
             description_placeholders={"old": self._old, "new": self._new},
@@ -575,6 +613,10 @@ class EntityReplacedRepairFlow(RepairsFlow):
         # renamed in Home Assistant whose tag has not been yet - the tag it is
         # still sent under (renames.py).
         history = send_as(self._entry.options).get(self._old, self._old)
+        # The new entity, by what a rename does not change: the request below
+        # takes a round trip, and it may be called something else after it.
+        registry = er.async_get(self.hass)
+        fitted = registry.async_get(self._new)
         result = await async_carry_history(
             self.hass, self._entry, self._new, history, merge=False
         )
@@ -610,19 +652,30 @@ class EntityReplacedRepairFlow(RepairsFlow):
         # it was out. The new entity takes the old one's place in the
         # selection, once; the old one sends nothing more, under any name.
         options = self._entry.options
+        # And the registry too. Renamed in Home Assistant while the request
+        # was out, the new entity was not selected yet, so the rename handling
+        # passed it by (renames.async_follow_rename): selected under the id
+        # the card was raised with, the entry would send an entity that does
+        # not exist, and say nothing. It is selected as it is called now, and
+        # sent into the tag that has just been given the name asked for -
+        # which the rename handling settles like any other rename.
+        current = registry.async_get(fitted.id) if fitted is not None else None
+        sent = current.entity_id if current is not None else self._new
         selected = list(
             dict.fromkeys(
-                self._new if entity_id == self._old else entity_id
+                sent if entity_id in (self._old, self._new) else entity_id
                 for entity_id in options.get(CONF_ENTITIES, [])
             )
         )
-        if self._new not in selected:
-            selected.append(self._new)
+        if sent not in selected:
+            selected.append(sent)
         mapping = {
             entity_id: was
             for entity_id, was in send_as(options).items()
-            if self._old not in (entity_id, was) and entity_id != self._new
+            if self._old not in (entity_id, was) and entity_id not in (self._new, sent)
         }
+        if sent != self._new:
+            mapping[sent] = self._new
         self.hass.config_entries.async_update_entry(
             self._entry, options={**options, CONF_ENTITIES: selected, CONF_SEND_AS: mapping}
         )

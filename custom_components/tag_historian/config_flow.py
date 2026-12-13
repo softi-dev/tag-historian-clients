@@ -769,6 +769,9 @@ class TagHistorianOptionsFlow(SelectionStepsMixin, OptionsFlow):
         self._fast_power = bool(entry.options.get(CONF_FAST_POWER, False))
         self._share_location = bool(entry.options.get(CONF_SHARE_LOCATION, False))
         self._send_as = send_as(entry.options)
+        # What this dialog starts from, to be looked at again when it is
+        # finished (async_step_finish).
+        self._selection_read = (list(self._selected), dict(self._send_as))
 
         client = TagHistorianClient(
             async_get_clientsession(self.hass),
@@ -795,6 +798,16 @@ class TagHistorianOptionsFlow(SelectionStepsMixin, OptionsFlow):
         return await self.async_step_select()
 
     async def async_step_finish(self) -> ConfigFlowResult:
+        # A dialog can stand open, and the selection can change under it
+        # without it: an entity renamed in Home Assistant (renames.py), a
+        # replaced device answered for on its card (replacements.py). Written
+        # now, what this dialog read when it opened would put the earlier
+        # selection back - an entity id that no longer exists selected again,
+        # its successor not, and nothing sent for that history from then on
+        # with nothing to say so. Nothing is written; the dialog says why.
+        now = self.config_entry.options
+        if (list(now.get(CONF_ENTITIES, [])), send_as(now)) != self._selection_read:
+            return self.async_abort(reason="selection_changed")
         options: dict[str, Any] = {
             CONF_ENTITIES: self._selected,
             CONF_MIN_INTERVAL: self._min_interval,

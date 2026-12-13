@@ -483,3 +483,243 @@ async def test_where_the_import_got_to_with_the_old_entity_is_not_taken_for_the_
         assert getattr(progress, name) == value, name
     assert tag_name_for_entity(new) == NEW_TAG
     assert new not in (*progress.entities, *progress.done, *progress.cursor, *progress.hours_cursor)
+
+
+# --------------------------------------------------------------------------
+# What the catch-up had read back of the old entity, and what it had not
+# --------------------------------------------------------------------------
+
+
+async def _a_gap_of_the_old_meter_read_back_while_nothing_is_taken(
+    hass: HomeAssistant, server: TagHistorian, loaded, freezer, recorder, gap: list[int], pause=None
+) -> tuple[MockConfigEntry, str]:
+    """101 delivered, Home Assistant down while the meter reports ``gap``, up again with the allowance spent."""
+    old = register(hass, "old_meter")
+    entry = await loaded(make_entry(hass, [old]))
+    await watch(hass, entry).async_scan()
+    await report(hass, freezer, old, 101)
+    recorder.record(old, "101", dt_util.utcnow())
+    await wait(hass, freezer, 2)
+    assert server.values(OLD_TAG) == [101.0]
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    for value in gap:
+        freezer.tick(timedelta(seconds=2))
+        recorder.record(old, str(value), dt_util.utcnow())
+    freezer.tick(timedelta(seconds=60))
+    server.spent = True
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await (pause or wait)(hass, freezer, 2)
+    await watch(hass, entry).async_scan()
+    assert server.values(OLD_TAG) == [101.0], "read back, and not taken"
+    return entry, old
+
+
+async def test_what_was_read_back_of_the_old_entity_and_not_yet_taken_is_in_the_one_history(
+    hass: HomeAssistant, server: TagHistorian, loaded, freezer, recorder
+) -> None:
+    """The catch-up had read the old meter's gap from the recorder; the allowance was spent.
+
+    What is read back is not saved at a stop, because the next start reads it
+    again. Not for the old entity: after "Yes" it is no longer selected, and
+    nobody reads its gap again. 102 and 103 were gone, and no counter moved.
+    """
+    entry, old = await _a_gap_of_the_old_meter_read_back_while_nothing_is_taken(
+        hass, server, loaded, freezer, recorder, [102, 103]
+    )
+    forwarder = entry.runtime_data.forwarder
+    assert [(item.entity_id, item.value) for item in forwarder._backfill] == [
+        (old, 102.0),
+        (old, 103.0),
+    ]
+
+    remove(hass, old)
+    await wait(hass, freezer, 3600)
+    new = register(hass, "new_meter", value="3")
+    await answer_yes(hass, entry, old, new)
+    assert entry.runtime_data.forwarder.stats.queued == 2, "kept through the reload"
+
+    server.spent = False
+    await wait(hass, freezer, 3601)
+    await report(hass, freezer, new, 4)
+    await wait(hass, freezer, 2)
+
+    assert server.tags == {NEW_TAG}
+    assert server.values(NEW_TAG) == [101.0, 102.0, 103.0, 4.0], "every reading once"
+    assert server.sent_under(102.0) == [NEW_TAG]
+    nothing_dropped(hass, entry)
+
+
+async def test_what_was_not_read_back_of_the_old_entity_at_the_answer_is_counted(
+    hass: HomeAssistant, server: TagHistorian, loaded, freezer, recorder, monkeypatch, caplog
+) -> None:
+    """A gap longer than the catch-up reads ahead: the rest of it is not read after "Yes", and says so."""
+    monkeypatch.setattr("custom_components.tag_historian.forwarder.BACKFILL_BATCH_SIZE", 2)
+
+    async def pause(hass: HomeAssistant, freezer, seconds: float) -> None:
+        # Not for the background tasks: the catch-up is one, and it is waiting for room.
+        freezer.tick(timedelta(seconds=seconds))
+        async_fire_time_changed(hass, dt_util.utcnow())
+        await hass.async_block_till_done()
+
+    entry, old = await _a_gap_of_the_old_meter_read_back_while_nothing_is_taken(
+        hass, server, loaded, freezer, recorder, [102, 103, 104, 105], pause
+    )
+    forwarder = entry.runtime_data.forwarder
+    assert [item.value for item in forwarder._backfill] == [102.0, 103.0]
+    assert async_get_stats(hass, entry.entry_id).gaps_not_read == 0
+
+    remove(hass, old)
+    await pause(hass, freezer, 3600)
+    new = register(hass, "new_meter", value="3")
+    await answer_yes(hass, entry, old, new)
+
+    server.spent = False
+    await wait(hass, freezer, 3601)
+    await report(hass, freezer, new, 4)
+    await wait(hass, freezer, 2)
+
+    assert server.tags == {NEW_TAG}
+    assert server.values(NEW_TAG) == [101.0, 102.0, 103.0, 4.0]
+    stats = async_get_stats(hass, entry.entry_id)
+    assert stats.gaps_not_read == 1, "104 and 105 were never read: counted, not silent"
+    assert f"{old} was replaced by {new} before everything" in caplog.text
+
+
+async def test_an_answer_with_nothing_of_the_old_entity_left_to_read_counts_nothing(
+    hass: HomeAssistant, server: TagHistorian, loaded, freezer, recorder
+) -> None:
+    old = register(hass, "old_meter")
+    entry = await loaded(make_entry(hass, [old]))
+    await watch(hass, entry).async_scan()
+    await report(hass, freezer, old, 101)
+    recorder.record(old, "101", dt_util.utcnow())
+    await wait(hass, freezer, 2)
+
+    remove(hass, old)
+    await wait(hass, freezer, 3600)
+    new = register(hass, "new_meter", value="3")
+    await answer_yes(hass, entry, old, new)
+    await report(hass, freezer, new, 4)
+    await wait(hass, freezer, 2)
+
+    assert server.values(NEW_TAG) == [101.0, 4.0]
+    assert async_get_stats(hass, entry.entry_id).gaps_not_read == 0
+    nothing_dropped(hass, entry)
+
+
+# --------------------------------------------------------------------------
+# A reload between the old entity going and the answer
+# --------------------------------------------------------------------------
+
+
+async def test_a_reload_between_the_removal_and_the_answer_starts_no_tag_either(
+    hass: HomeAssistant, server: TagHistorian, loaded, freezer
+) -> None:
+    """A restart during the outage with the card up, another option changed - and then "Yes".
+
+    What a start finds saved for an entity that is gone it keeps under a name
+    of its own, so it is never taken for a successor given the same id. The
+    answer has to find it there too: it did not, and the held reading went
+    out under the old name, the stray tag again.
+    """
+    server.spent = True
+    old = register(hass, "old_meter")
+    entry = await loaded(make_entry(hass, [old]))
+    await watch(hass, entry).async_scan()
+    await report(hass, freezer, old, 102)
+    await wait(hass, freezer, 2)
+    assert server.tags == set()
+
+    remove(hass, old)
+    await wait(hass, freezer, 3600)
+    new = register(hass, "new_meter", value="3")
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert [item.entity_id for item in entry.runtime_data.forwarder._queue] != [old]
+
+    await answer_yes(hass, entry, old, new)
+
+    server.spent = False
+    await wait(hass, freezer, 3601)
+    await report(hass, freezer, new, 4)
+    await wait(hass, freezer, 2)
+
+    assert server.tags == {NEW_TAG}, "no tag for the entity that is gone"
+    assert server.values(NEW_TAG) == [102.0, 4.0]
+    assert server.sent_under(102.0) == [NEW_TAG]
+    nothing_dropped(hass, entry)
+
+
+# --------------------------------------------------------------------------
+# A Configure dialog left open over the answer
+# --------------------------------------------------------------------------
+
+
+async def test_a_configure_dialog_opened_before_the_answer_does_not_undo_it(
+    hass: HomeAssistant, server: TagHistorian, loaded, freezer
+) -> None:
+    """Opened with the old entity selected, finished after "Yes": it wrote the old selection back.
+
+    The tag had been renamed and the old entity was gone, so nothing was sent
+    for that history from then on, and nothing said so.
+    """
+    old = register(hass, "old_meter")
+    entry = await loaded(make_entry(hass, [old]))
+    await watch(hass, entry).async_scan()
+    await report(hass, freezer, old, 101)
+    await wait(hass, freezer, 2)
+    remove(hass, old)
+    await wait(hass, freezer, 3600)
+    new = register(hass, "new_meter", value="3")
+
+    client = make_client(tags={OLD_TAG})
+    with patch(
+        "custom_components.tag_historian.config_flow.TagHistorianClient", return_value=client
+    ):
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {"next_step_id": "choose"}
+        )
+        assert result["type"] is FlowResultType.FORM
+
+        await answer_yes(hass, entry, old, new)
+
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {CONF_ENTITIES: [old], CONF_MIN_INTERVAL: 10}
+        )
+        while result["type"] is FlowResultType.FORM:
+            result = await hass.config_entries.options.async_configure(result["flow_id"], {})
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "selection_changed"
+    assert entry.options[CONF_ENTITIES] == [new], "the answer stands"
+    assert entry.options[CONF_MIN_INTERVAL] == 0, "and nothing else of the stale dialog is written"
+
+
+async def test_a_configure_dialog_with_nothing_changed_under_it_still_saves(
+    hass: HomeAssistant, server: TagHistorian, loaded, freezer
+) -> None:
+    old = register(hass, "old_meter")
+    other = register(hass, "other_meter", in_area="Attic")
+    entry = await loaded(make_entry(hass, [old]))
+    client = make_client(tags={OLD_TAG})
+    with patch(
+        "custom_components.tag_historian.config_flow.TagHistorianClient", return_value=client
+    ):
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {"next_step_id": "choose"}
+        )
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {CONF_ENTITIES: [old, other], CONF_MIN_INTERVAL: 10}
+        )
+        while result["type"] is FlowResultType.FORM:
+            result = await hass.config_entries.options.async_configure(result["flow_id"], {})
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options[CONF_ENTITIES] == [old, other]
+    assert entry.options[CONF_MIN_INTERVAL] == 10

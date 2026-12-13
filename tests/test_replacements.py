@@ -15,6 +15,7 @@ tells a successor from a neighbour.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import timedelta
 from unittest.mock import patch
@@ -699,15 +700,24 @@ async def test_an_ignored_card_opened_months_later_does_nothing_to_a_living_enti
     issue = card(hass, entry, old, new)
     assert issue is not None and issue.dismissed_version is not None
 
-    flow = await fix_flow(hass, issue)
-    await stale(hass, flow, "async_step_init")
-    flow = await fix_flow(hass, issue)
-    await stale(hass, flow, "async_step_keep_years")
+    # Refused, and said so - and the card left as the scans left it: ignored.
+    # Removed here, the dismissal went with it (see the test of that below).
+    for step in ("async_step_init", "async_step_keep_years"):
+        flow = await fix_flow(hass, issue)
+        result = await getattr(flow, step)()
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "not_now_still_ignored"
+        words = ENGLISH["issues"][ISSUE_ENTITY_REPLACED]["fix_flow"]["abort"][result["reason"]]
+        assert "nothing was changed" in words and "removed" not in words
+        said = words.format(**result["description_placeholders"])
+        assert old in said and new in said
 
     client.async_rename_tag.assert_not_awaited()
     client.async_merge_tags.assert_not_awaited()
     assert entry.options[CONF_ENTITIES] == [old]
-    assert card(hass, entry, old, new) is None
+    issue = card(hass, entry, old, new)
+    assert issue is not None and issue.dismissed_version is not None
 
 
 @pytest.mark.parametrize("gone", ["removed", "silent"])
@@ -917,3 +927,223 @@ def test_the_undo_is_in_explorer_in_every_language() -> None:
         step = strings["issues"][ISSUE_ENTITY_REPLACED]["fix_flow"]["step"]["replaced_choice"]
         assert "Tag Historian Explorer" in step["description"], language
         assert "dashboard." not in step["description"], language
+
+
+# --------------------------------------------------------------------------
+# Between the card and the answer, and around an entry that is going away
+# --------------------------------------------------------------------------
+
+
+async def test_the_new_entity_renamed_while_tag_historian_is_asked_is_the_one_sent(
+    hass: HomeAssistant, freezer
+) -> None:
+    """The answer takes a round trip, and the new entity is renamed in Home Assistant meanwhile.
+
+    The selection was given the id the card was raised with - an entity that
+    no longer existed - and the rename handling had passed the renamed one by,
+    because it was not selected when it was renamed: nothing sent, and no card.
+    """
+    client = make_client(tags={"sensor.old_meter"})
+    old = register(hass, "old_meter")
+    entry = make_entry(hass, [old])
+
+    async def _rename(old_tag: str, new_tag: str) -> LineageResult:
+        er.async_get(hass).async_update_entity(
+            "sensor.new_meter", new_entity_id="sensor.grid_meter"
+        )
+        hass.states.async_remove("sensor.new_meter")
+        hass.states.async_set("sensor.grid_meter", "101")
+        await asyncio.sleep(0)
+        # The tag has the name that was asked for, the old one a former name of it.
+        client.async_get_tag_index.return_value = {old_tag: new_tag, new_tag: new_tag}
+        return LineageResult(LineageOutcome.DONE)
+
+    with patch(CLIENT_PATHS[0], return_value=client), patch(CLIENT_PATHS[1], return_value=client):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        await watch(hass, entry).async_scan()
+        remove(hass, old)
+        freezer.tick(timedelta(hours=1))
+        new = register(hass, "new_meter")
+        assert await watch(hass, entry).async_scan() == [(old, new)]
+        client.async_rename_tag.side_effect = _rename
+        flow = await fix_flow(hass, card(hass, entry, old, new))
+        try:
+            result = await flow.async_step_keep_years()
+            await hass.async_block_till_done(wait_background_tasks=True)
+            assert result["type"] is FlowResultType.CREATE_ENTRY
+            selected = entry.options[CONF_ENTITIES]
+            assert selected == ["sensor.grid_meter"], "the entity as it is called now"
+            assert all(er.async_get(hass).async_get(e) is not None for e in selected)
+            # Its tag has the name the card asked for; the rename handling
+            # takes it from there, as for any renamed entity.
+            assert entry.options[CONF_SEND_AS] == {"sensor.grid_meter": new}
+            client.async_rename_tag.assert_awaited_once_with("sensor.old_meter", new)
+            renamed = [
+                issue
+                for issue in ir.async_get(hass).issues.values()
+                if issue.domain == DOMAIN and issue.translation_key == ISSUE_ENTITY_RENAMED
+            ]
+            assert len(renamed) == 1, "and the rename is offered like any other"
+        finally:
+            await hass.config_entries.async_unload(entry.entry_id)
+            await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def test_a_dismissed_card_opened_while_the_new_entity_is_away_stays_dismissed(
+    hass: HomeAssistant, freezer
+) -> None:
+    """Opened in a bad moment - the new device's hub restarting - the ignored card is not forgotten.
+
+    The scan keeps a dismissed card whose pair is not one just now; opening it
+    deleted it, and the next scan raised it again, not ignored.
+    """
+    client = make_client(tags={"sensor.old_meter"})
+    old = register(hass, "old_meter")
+    entry = make_entry(hass, [old])
+    with patch(CLIENT_PATHS[0], return_value=client), patch(CLIENT_PATHS[1], return_value=client):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        await watch(hass, entry).async_scan()
+        remove(hass, old)
+        freezer.tick(timedelta(hours=1))
+        new = register(hass, "new_meter")
+        assert await watch(hass, entry).async_scan() == [(old, new)]
+        ir.async_ignore_issue(hass, DOMAIN, card(hass, entry, old, new).issue_id, True)
+        try:
+            hass.states.async_set(new, STATE_UNAVAILABLE)
+            await watch(hass, entry).async_scan()
+            assert card(hass, entry, old, new).dismissed_version is not None, "the scan keeps it"
+
+            flow = await fix_flow(hass, card(hass, entry, old, new))
+            result = await flow.async_step_init()
+            assert result["type"] is FlowResultType.ABORT
+            assert result["reason"] == "not_now_still_ignored", "and the dialog does not say removed"
+            assert result["description_placeholders"] == {"old": old, "new": new}
+            client.async_rename_tag.assert_not_awaited()
+            assert card(hass, entry, old, new).dismissed_version is not None
+
+            hass.states.async_set(new, "101")
+            assert await watch(hass, entry).async_scan() == [(old, new)]
+            again = card(hass, entry, old, new)
+            assert again is not None
+            assert again.dismissed_version is not None, "the ignored card is back, not ignored"
+        finally:
+            await hass.config_entries.async_unload(entry.entry_id)
+            await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def test_a_card_that_is_not_dismissed_is_still_removed_when_it_no_longer_applies(
+    hass: HomeAssistant, client, loaded, freezer
+) -> None:
+    entry, old, new = await replaced(hass, loaded, freezer)
+    assert await watch(hass, entry).async_scan() == [(old, new)]
+    hass.states.async_set(new, STATE_UNAVAILABLE)
+
+    flow = await fix_flow(hass, card(hass, entry, old, new))
+    assert (await flow.async_step_init())["reason"] == "no_longer_applies"
+    assert card(hass, entry, old, new) is None
+
+
+async def test_a_scan_under_way_when_the_account_is_removed_leaves_no_card_and_no_file(
+    hass: HomeAssistant, hass_storage, freezer
+) -> None:
+    """A scan waiting for its save while the entry is removed carried on, for an account that was gone."""
+    client = make_client(tags={"sensor.old_meter"})
+    old = register(hass, "old_meter")
+    entry = make_entry(hass, [old])
+    key = STORAGE_KEY_REPLACEMENTS.format(entry_id=entry.entry_id)
+    with patch(CLIENT_PATHS[0], return_value=client), patch(CLIENT_PATHS[1], return_value=client):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        seen = watch(hass, entry)
+        await seen.async_scan()
+        remove(hass, old)
+        freezer.tick(timedelta(hours=1))
+        register(hass, "new_meter")
+
+        gate = asyncio.Event()
+        real_save = seen._store.async_save
+
+        async def _slow_save(data):
+            await gate.wait()
+            await real_save(data)
+
+        seen._store.async_save = _slow_save
+        scan = hass.async_create_task(seen.async_scan())
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        remover = hass.async_create_task(hass.config_entries.async_remove(entry.entry_id))
+        for _ in range(20):
+            await asyncio.sleep(0)
+        gate.set()
+        assert await scan == []
+        await remover
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert hass.config_entries.async_get_entry(entry.entry_id) is None
+    assert cards(hass) == [], "a card for an account that is no longer set up"
+    assert key not in hass_storage, "nothing kept for it either"
+
+
+async def test_a_scan_under_way_when_the_entry_is_reloaded_raises_nothing_of_its_own(
+    hass: HomeAssistant, client, loaded, freezer
+) -> None:
+    """The watch that was stopped says nothing more; the one the reload started does."""
+    entry, old, new = await replaced(hass, loaded, freezer)
+    seen = watch(hass, entry)
+    # The scan the clock had due, done with: the one below is the only one under way.
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+    assert len(cards(hass)) == 1
+    ir.async_delete_issue(hass, DOMAIN, replaced_issue_id(entry, old, new))
+    seen._data["gone_since"].pop(old)  # so that this scan has something to save
+    gate = asyncio.Event()
+    real_save = seen._store.async_save
+
+    async def _slow_save(data):
+        await gate.wait()
+        await real_save(data)
+
+    seen._store.async_save = _slow_save
+    scan = hass.async_create_task(seen.async_scan())
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    gate.set()
+    assert await scan == []
+    assert cards(hass) == []
+    assert watch(hass, entry) is not seen
+    assert await watch(hass, entry).async_scan() == [(old, new)]
+
+
+# What each language's Explorer calls the page the undo is on (its menu).
+TAGS_PAGE = {
+    "en": "under Tags",
+    "sv": "under Taggar",
+    "de": "unter Tags",
+    "es": "en Tags",
+    "fr": "sous Tags",
+    "pt": "em Tags",
+    "pt-BR": "em Tags",
+}
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_the_card_says_where_the_undo_is_in_every_language(language: str) -> None:
+    """English said "in Tag Historian Explorer, under Tags"; the other six stopped at Explorer."""
+    said = json.loads((TRANSLATIONS_DIR / f"{language}.json").read_text(encoding="utf-8"))
+    description = said["issues"][ISSUE_ENTITY_REPLACED]["fix_flow"]["step"]["replaced_choice"][
+        "description"
+    ]
+    assert f"Tag Historian Explorer, {TAGS_PAGE[language]}." in description or (
+        language == "de" and "in Tag Historian Explorer unter Tags r" in description
+    )
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_the_dialog_for_an_ignored_card_does_not_say_it_was_removed(language: str) -> None:
+    said = json.loads((TRANSLATIONS_DIR / f"{language}.json").read_text(encoding="utf-8"))
+    aborts = said["issues"][ISSUE_ENTITY_REPLACED]["fix_flow"]["abort"]
+    assert "{old}" in aborts["not_now_still_ignored"] and "{new}" in aborts["not_now_still_ignored"]
+    assert aborts["not_now_still_ignored"] != aborts["no_longer_applies"]

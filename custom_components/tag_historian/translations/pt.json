@@ -160,7 +160,8 @@
       "key_rejected": "O Tag Historian não aceita mais a chave de API desta integração. Informe uma nova no cartão em que o Home Assistant pede a chave de novo e depois tente novamente.",
       "import_cannot_connect": "Não foi possível alcançar o Tag Historian para iniciar a importação. Tente novamente em instantes.",
       "import_key_not_checked": "O Tag Historian não conseguiu verificar a chave desta integração agora, então a importação não começou. Isso não diz nada sobre a chave em si. Tente novamente em um minuto.",
-      "import_unavailable": "O Tag Historian respondeu, mas não conseguiu iniciar a importação agora. Tente novamente em um minuto."
+      "import_unavailable": "O Tag Historian respondeu, mas não conseguiu iniciar a importação agora. Tente novamente em um minuto.",
+      "selection_changed": "A seleção mudou enquanto este diálogo estava aberto: uma entidade foi renomeada no Home Assistant, ou um cartão sobre um dispositivo substituído foi respondido. Por isso nada foi salvo: salvar teria trazido de volta a seleção anterior. Abra Configurar de novo para partir da seleção como ela está agora."
     }
   },
   "issues": {
@@ -252,7 +253,7 @@
         "step": {
           "replaced_choice": {
             "title": "Substituída? Mantenha os anos dela no Tag Historian",
-            "description": "{old} sumiu ou parou de informar no Home Assistant, e {new} começou: o mesmo tipo de entidade, na mesma área ou em um dispositivo com o mesmo nome. Se a nova substituiu a antiga, o Tag Historian pode manter as duas como um só histórico.\n\nMantenha os anos dela, e o histórico de {old_tag} passa a ser lido em {new_tag} daqui em diante, com os anos anteriores incluídos, e as leituras de {new} são guardadas lá. Nada é copiado: {old_tag} vira um nome anterior da tag, e isso pode ser desfeito no Tag Historian Explorer. Se {new_tag} já é uma tag, as duas são unidas: onde as duas têm leituras na mesma hora, os números dessa hora são calculados a partir das duas, e {old_tag} deixa de contar como tag. Depois, esta integração envia {new} e para de enviar {old}. Quando as duas são um só histórico, o que {new} mediu antes de esta integração começar a enviá-la não pode mais ser adicionado: a importação de histórico só aceita o que é anterior à primeira leitura que o Tag Historian recebeu ao vivo, e neste histórico essa é uma de {old}. Nenhuma leitura é ajustada.{meter_note}\n\nNada é alterado no próprio Home Assistant: as estatísticas dele e o painel de energia continuam como estão.\n\nOu responda que são dois dispositivos: nada é alterado, e a pergunta sobre estes dois não é feita de novo.",
+            "description": "{old} sumiu ou parou de informar no Home Assistant, e {new} começou: o mesmo tipo de entidade, na mesma área ou em um dispositivo com o mesmo nome. Se a nova substituiu a antiga, o Tag Historian pode manter as duas como um só histórico.\n\nMantenha os anos dela, e o histórico de {old_tag} passa a ser lido em {new_tag} daqui em diante, com os anos anteriores incluídos, e as leituras de {new} são guardadas lá. Nada é copiado: {old_tag} vira um nome anterior da tag, e isso pode ser desfeito no Tag Historian Explorer, em Tags. Se {new_tag} já é uma tag, as duas são unidas: onde as duas têm leituras na mesma hora, os números dessa hora são calculados a partir das duas, e {old_tag} deixa de contar como tag. Depois, esta integração envia {new} e para de enviar {old}. Quando as duas são um só histórico, o que {new} mediu antes de esta integração começar a enviá-la não pode mais ser adicionado: a importação de histórico só aceita o que é anterior à primeira leitura que o Tag Historian recebeu ao vivo, e neste histórico essa é uma de {old}. Nenhuma leitura é ajustada.{meter_note}\n\nNada é alterado no próprio Home Assistant: as estatísticas dele e o painel de energia continuam como estão.\n\nOu responda que são dois dispositivos: nada é alterado, e a pergunta sobre estes dois não é feita de novo.",
             "menu_options": {
               "keep_years": "Sim, foi substituída: manter os anos dela",
               "not_replaced": "Não, são dois dispositivos"
@@ -262,7 +263,8 @@
         "abort": {
           "carry_unavailable": "O Tag Historian não conseguiu fazer isso agora, então nada foi alterado — não foi possível alcançá-lo ou ele não aceitou o pedido. Se o Home Assistant também pediu de novo a chave desta integração, a chave foi recusada — dê uma nova a ela primeiro. Tente de novo por este cartão mais tarde.",
           "carry_refused": "O Tag Historian recusou, e nada foi alterado. Ele respondeu:\n\n{message}",
-          "no_longer_applies": "Isso não vale mais, então nada foi alterado e este cartão foi removido. Ou {old} voltou a informar ou não é mais enviada daqui, ou {new} sumiu, parou de informar ou não é mais a única entidade que pode tê-la substituído. Se as duas voltarem a combinar, o cartão volta."
+          "no_longer_applies": "Isso não vale mais, então nada foi alterado e este cartão foi removido. Ou {old} voltou a informar ou não é mais enviada daqui, ou {new} sumiu, parou de informar ou não é mais a única entidade que pode tê-la substituído. Se as duas voltarem a combinar, o cartão volta.",
+          "not_now_still_ignored": "Isso não vale agora, então nada foi alterado. Ou {old} voltou a informar, ou {new} sumiu, parou de informar ou não é mais a única entidade que pode tê-la substituído. Você tinha ignorado este cartão, e ele continua ignorado; se as duas voltarem a combinar, ele pode ser respondido então."
         }
       }
     }

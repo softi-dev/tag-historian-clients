@@ -570,10 +570,14 @@ years in Tag Historian". Nothing is done until you answer it.
   Explorer under **Tags**. If Tag Historian cannot do it just then, nothing is
   changed and the card stays. The answer looks again first: if the old entity
   reports again by then, or the new one is gone or no longer its one successor,
-  nothing is changed and the card is removed.
-  A reading of the old entity the integration still holds when you answer - the
-  day's allowance was spent before the device went - is sent to that one
-  series too. What the new entity measured before the integration began to send
+  nothing is changed and the card is removed - or, if you had ignored it, left
+  ignored.
+  A reading of the old entity the integration still holds when you answer -
+  waiting because the day's allowance was spent before the device went, or
+  read back from the recorder after an outage and not delivered yet - is sent
+  to that one series too. What it had not yet read back of the old entity by
+  then is not read afterwards, and `gaps_not_read_back` on the "readings
+  dropped" sensor counts that. What the new entity measured before the integration began to send
   it cannot be added once the two are one series: the history import only takes
   what is older than the first reading Tag Historian received live (see
   [Import your history](#import-your-history)),
@@ -654,7 +658,9 @@ from the recorder to fill a gap, and `restored_after_restart`, readings saved
 at the last stop and sent after it. `gaps_not_read_back` counts gaps, of one
 entity each, that the recorder could not be read for in ten tries, half a
 minute apart, or had not finished writing by then (it writes nothing until Home
-Assistant has started, and each try waits a minute for that); how many readings
+Assistant has started, and each try waits a minute for that), and the gap of a
+replaced entity that had not been read to its end when its card was answered
+([When you replace a device](#when-you-replace-a-device)); how many readings
 were in them nobody knows, so it is not part of the total. Live readings wait
 behind those tries.
 
