@@ -623,8 +623,9 @@ What it is, and is not:
   (for instance with `for:` on the trigger).
 - **It follows the Unusual alert's settings.** Turn the alert off for a
   series on Tag Historian's Alarms page, or for the account in Settings, and
-  the sensor goes unavailable; change its sensitivity there and `low` and
-  `high` follow.
+  the sensor goes unavailable from Tag Historian's next hourly check; change
+  its sensitivity there and `low` and `high` follow from the next hour
+  judged.
 - **When it changes.** Tag Historian judges an hour about ten minutes after
   it ends, and the integration asks every ten minutes, so a new hour shows
   some ten to twenty minutes past the hour. A read that fails is tried again

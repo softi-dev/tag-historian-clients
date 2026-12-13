@@ -292,6 +292,81 @@ async def test_after_a_restart_a_sensor_is_back_at_once_and_unavailable_until_an
     await hass.async_block_till_done()
 
 
+async def test_after_a_restart_the_name_is_the_sources_even_before_the_source_has_a_state(
+    hass: HomeAssistant,
+) -> None:
+    # Home Assistant sets this entry up before the source's own integration
+    # has written a state: the name must not become the entity id and stay so.
+    hass.states.async_set(POWER, "4120", {"friendly_name": "House power"})
+    entry = make_entry(hass, [POWER])
+    client = make_client()
+    client.async_get_unusual_now.return_value = answer(judged())
+    await set_up(hass, entry, client)
+    assert hass.states.get("binary_sensor.house_power_unusual").name == "Unusual: House power"
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    hass.states.async_remove(POWER)
+    await hass.async_block_till_done()
+    await set_up(hass, entry, client)
+    hass.states.async_set(POWER, "4100", {"friendly_name": "House power"})
+    await hass.async_block_till_done()
+
+    state = hass.states.get("binary_sensor.house_power_unusual")
+    assert state.state == "on"
+    assert state.name == "Unusual: House power"
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+async def test_a_source_without_a_state_is_named_as_the_registry_names_it(
+    hass: HomeAssistant,
+) -> None:
+    registry = er.async_get(hass)
+    source = registry.async_get_or_create(
+        "sensor", "meter", "house-power", suggested_object_id="house_power",
+        original_name="House power",
+    )
+    assert source.entity_id == POWER
+    # The name you gave it in Home Assistant wins, as it does for the source.
+    other = registry.async_get_or_create(
+        "sensor", "meter", "living-room", suggested_object_id="living_room",
+        original_name="Temperature",
+    )
+    registry.async_update_entity(other.entity_id, name="Living room")
+    assert other.entity_id == ROOM
+    entry = make_entry(hass, [POWER, ROOM])
+    client = make_client()
+    client.async_get_unusual_now.return_value = answer(judged(), judged(ROOM))
+
+    await set_up(hass, entry, client)
+
+    assert hass.states.get("binary_sensor.house_power_unusual").name == "Unusual: House power"
+    assert hass.states.get("binary_sensor.living_room_unusual").name == "Unusual: Living room"
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+async def test_the_name_follows_the_source_when_it_is_renamed(hass: HomeAssistant) -> None:
+    hass.states.async_set(POWER, "4120", {"friendly_name": "House power"})
+    entry = make_entry(hass, [POWER])
+    client = make_client()
+    client.async_get_unusual_now.return_value = answer(judged())
+    await set_up(hass, entry, client)
+
+    hass.states.async_set(POWER, "4120", {"friendly_name": "Whole house"})
+    await hass.async_block_till_done()
+
+    state = hass.states.get("binary_sensor.house_power_unusual")
+    assert state.name == "Unusual: Whole house"
+    assert state.state == "on"
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
 async def test_an_account_that_sends_nothing_asks_nothing(hass: HomeAssistant, freezer) -> None:
     entry = make_entry(hass, [])
     client = make_client()

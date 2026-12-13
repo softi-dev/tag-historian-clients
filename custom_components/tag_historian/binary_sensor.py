@@ -15,6 +15,12 @@ unavailable. It is never left at its last state, and never guessed.
 THE ENTITY ID is the source's with ``_unusual`` after it
 (``binary_sensor.house_power_unusual``), in every language: automations point
 at it. The name is translated where it is shown.
+
+THE NAME is the source's, as Home Assistant shows it now: from its state, or
+from the registry while it has no state yet - this entry is often set up
+before the source's own integration after a restart - and it follows the
+source when that gets its state or a new name. The entity id is the name only
+when Home Assistant knows nothing else of the source.
 """
 
 from __future__ import annotations
@@ -28,9 +34,11 @@ from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
     BinarySensorEntity,
 )
-from homeassistant.core import HomeAssistant, callback, split_entity_id
+from homeassistant.core import Event, HomeAssistant, callback, split_entity_id
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import CONF_ENTITIES, DOMAIN
@@ -109,6 +117,24 @@ async def async_setup_entry(
     )
 
 
+def source_name(hass: HomeAssistant, entity_id: str) -> str:
+    """What Home Assistant calls the source: by its state, else by the registry, else its id."""
+    state = hass.states.get(entity_id)
+    if state is not None:
+        return state.name
+    registered = er.async_get(hass).async_get(entity_id)
+    if registered is None:
+        return entity_id
+    name = registered.name or registered.original_name
+    if registered.has_entity_name and registered.device_id:
+        # As Home Assistant puts such a name together: the device's, then the entity's.
+        device = dr.async_get(hass).async_get(registered.device_id)
+        device_name = (device.name_by_user or device.name) if device else None
+        if device_name:
+            name = f"{device_name} {name}" if name else device_name
+    return name or entity_id
+
+
 class UnusualSensor(CoordinatorEntity[UnusualCoordinator], BinarySensorEntity):
     """Whether one tag's latest finished hour was outside what is normal for it."""
 
@@ -127,13 +153,34 @@ class UnusualSensor(CoordinatorEntity[UnusualCoordinator], BinarySensorEntity):
         super().__init__(coordinator)
         self._tag = tag_key(tag)
         self._attr_unique_id = unique_id
-        state = hass.states.get(source_entity_id)
-        self._attr_translation_placeholders = {
-            "name": state.name if state is not None else source_entity_id
-        }
+        self._source = source_entity_id
+        self._attr_translation_placeholders = {"name": source_name(hass, source_entity_id)}
         # Suggested, and the same in every language; the registry keeps what
         # it was given the first time.
         self.entity_id = f"{BINARY_SENSOR_DOMAIN}.{split_entity_id(source_entity_id)[1]}_unusual"
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            async_track_state_change_event(self.hass, [self._source], self._source_changed)
+        )
+
+    @callback
+    def _source_changed(self, event: Event) -> None:
+        """The source got its state, or a new name: this one's name follows."""
+        if event.data.get("new_state") is None:
+            return
+        name = source_name(self.hass, self._source)
+        if name == self._attr_translation_placeholders["name"]:
+            return
+        self._attr_translation_placeholders = {"name": name}
+        # Home Assistant keeps the name it worked out the first time, and
+        # drops it only when _attr_name is set, which a translated name never
+        # is. Dropping it here has the new placeholder read; where a Home
+        # Assistant keeps it elsewhere this does nothing, and the name is
+        # right again from the next reload (tests/test_unusual.py holds it).
+        self.__dict__.pop("name", None)
+        self.async_write_ha_state()
 
     @property
     def _hour(self) -> UnusualHour | None:
