@@ -431,7 +431,7 @@ async def test_the_card_says_what_is_read_back_and_what_cannot_be(
         "What the recorder no longer holds cannot be added afterwards",
         "older than the first reading Tag Historian received live",
         "backfilled_from_recorder counts what was read back",
-        "gaps_not_read_back a stretch that could not be read in full",
+        "gaps_not_read_back a stretch that began before the days the recorder keeps",
     ):
         assert claim in text, claim
     assert "{" not in text, "a placeholder nothing filled"
