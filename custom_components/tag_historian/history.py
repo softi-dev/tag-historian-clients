@@ -69,13 +69,21 @@ def recorder_ready(hass: HomeAssistant) -> bool:
 
 
 def recorder_keep_days(hass: HomeAssistant) -> int | None:
-    """How many days of states the recorder keeps (purge_keep_days), if known."""
+    """How many days of states the recorder keeps (purge_keep_days), if known.
+
+    None too for a recorder set never to purge by itself (``auto_purge:
+    false``): it has a number of days all the same, ten unless set otherwise,
+    and keeps everything.
+    """
     if not recorder_ready(hass):
         return None
     from homeassistant.components.recorder import get_instance
 
     try:
-        return int(get_instance(hass).keep_days)
+        instance = get_instance(hass)
+        if getattr(instance, "auto_purge", True) is False:
+            return None
+        return int(instance.keep_days)
     except (KeyError, AttributeError, TypeError, ValueError):
         return None
 

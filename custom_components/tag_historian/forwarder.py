@@ -1525,12 +1525,17 @@ class StateForwarder:
         entity - another entity's reading the full buffer let go of, a start
         that has not reached Tag Historian yet.
 
-        THE STRETCH IN BETWEEN. From the old entity going away to this answer
-        - hours, or months for a card that was ignored - the new one measured
-        and was not selected, so nothing of it was sent; and the history
-        import will not bring it, because it is newer than the first live
-        reading of the history it has just become part of. ``since`` is when
-        that stretch began, and the new entity's gap is read back from there
+        THE STRETCH IN BETWEEN. From the old entity's last reading to this
+        answer - hours, or months for a card that was ignored - the new one
+        measured and was not selected, so nothing of it was sent; and the
+        history import will not bring it, because it is newer than the first
+        live reading of the history it has just become part of. ``since`` is
+        the earliest that stretch can have begun - when the new entity was
+        created - and it begins at the newest reading known here of the old
+        one, where that is later; Tag Historian's newest reading of the tag
+        raises it once more (:meth:`_settle_joined`), which is what keeps a
+        reading from being stored twice when nothing is known here. The new
+        entity's gap is read back from there
         by the forwarder the reload builds, like any gap: from the recorder,
         oldest first, at the pace of a live reading, counted against the
         day's allowance, before any live reading of it

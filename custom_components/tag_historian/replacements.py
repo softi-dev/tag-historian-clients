@@ -670,14 +670,31 @@ class EntityReplacedRepairFlow(RepairsFlow):
     async def _async_stretch_since(
         self, went: datetime | None, fitted: er.RegistryEntry | None
     ) -> float | None:
-        """When the stretch began in which the new entity measured and was not sent.
+        """The earliest the stretch can begin in which the new entity measured and was not sent.
 
-        When the old entity went away: when it was first found gone, or - a
+        When the new entity was created. The forwarder raises that to the
+        newest reading it knows of the old one (:meth:`StateForwarder.succeed`),
+        and the one the reload builds to Tag Historian's newest reading of the
+        tag: the one history goes on from the old entity's LAST READING.
+
+        Not from the moment the old entity was found gone, which this used to
+        be. A new device is often fitted before the old one is marked
+        unavailable or deleted - a battery sensor that died is "unavailable"
+        only when its timeout has passed, hours later; a dead device is deleted
+        when somebody gets to it - and a successor may have been there for up
+        to REPLACEMENT_MAX_OVERLAP_HOURS. What it measured from the old one's
+        last reading to that moment was neither sent nor counted, with the
+        recorder holding all of it.
+
+        Only where the registry no longer says when the new entity was made is
+        it when the old one went away: when it was first found gone, or - a
         look is up to a quarter of an hour late, and later still after a
-        restart - the last thing the recorder has of it, where that is
-        earlier: its removal, its becoming unavailable, or its last state.
-        And not before the new entity was there at all.
+        restart - the last thing the recorder has of an id nothing has any
+        more, where that is earlier.
         """
+        if fitted is not None:
+            # From just before it: a gap is read from after where it begins.
+            return (fitted.created_at - timedelta(microseconds=1)).timestamp()
         if went is None:
             return None
         gone = (
@@ -691,9 +708,6 @@ class EntityReplacedRepairFlow(RepairsFlow):
                 went = min(went, last)
         except Exception:  # the recorder failing takes the earlier moment away, no more
             LOGGER.debug("Tag Historian could not read when %s was last recorded", self._old)
-        if fitted is not None:
-            # From just before it: a gap is read from after where it begins.
-            went = max(went, fitted.created_at - timedelta(microseconds=1))
         return went.timestamp()
 
     async def async_step_keep_years(self, user_input: dict[str, Any] | None = None) -> FlowResult:

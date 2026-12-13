@@ -582,12 +582,14 @@ years in Tag Historian". Nothing is done until you answer it.
   the "readings dropped" sensor counts that - only when the recorder did hold
   a reading of it that had not been read.
 
-  What the new entity measured between the old one going away and your
+  What the new entity measured between the old one's last reading and your
   answer - hours, or months for a card you had ignored - is read from Home
   Assistant's recorder and sent to the one series as well, when the new entity
-  was not sent from here yet: from when the old entity went away (its last
-  recorded state, or when the integration first found it gone, whichever is
-  earlier), or from when the new entity was created if that is later; oldest
+  was not sent from here yet: from the newest reading of the old entity the
+  integration has sent or still holds, or from when the new entity was created
+  if that is later. That includes what a new device measured while the old one
+  was still listed - fitted before Home Assistant marked the old one
+  unavailable, or before you deleted it. It is sent oldest
   first, at the pace your minimum interval gives live readings (the power
   sensors' own, if you send those more often), and before anything newer of
   it. Those are your live readings arriving late: they count
