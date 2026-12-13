@@ -1362,6 +1362,45 @@ class StateForwarder:
             self._enqueue(state, value)
 
     @callback
+    def succeed(self, old: str, new: str) -> None:
+        """``old`` was replaced by ``new`` (replacements.py): what is held of it goes where ``new`` is sent.
+
+        Called when the card's "Yes" has been answered by Tag Historian and
+        before the selection changes, which reloads the entry. A reading of
+        the old entity may still be here then - writes held up since before it
+        went away, the day's allowance spent - in the buffer, or held back by
+        the interval. It is part of the history that goes on under the new
+        entity's name, so that is the tag it is sent to: by the last flush of
+        this forwarder, or by the next one, which sends a reading of an entity
+        that is no longer selected where it was going (:meth:`_restored`).
+
+        After a rename or a merge Tag Historian would put a reading sent under
+        the old name there itself. But where it had nothing under the old name
+        there was nothing to rename, and the old name is no former name: sent
+        under it, the reading would start a tag for an entity that is gone,
+        beside the one its successor writes to.
+
+        The readings stay the old entity's own here - its watermark, its place
+        in the order - and a batch on the wire goes as it is.
+        """
+        if self._closed or self._sealed or old == new:
+            return
+        if old in self._trailing:
+            if (unsub := self._trailing_timers.pop(old, None)) is not None:
+                unsub()
+            state, value = self._trailing.pop(old)
+            self._last_sent[old] = state.last_updated
+            self._enqueue(state, value)
+        target = self._send_as.get(new, new)
+        for held in (self._queue, self._backfill):
+            for index, item in enumerate(held):
+                if item.entity_id != old or item.encoded_for == target:
+                    continue
+                line = retag_line(item.line, item.encoded_for, target)
+                if line is not None:
+                    held[index] = item._replace(line=line, sent_as=target)
+
+    @callback
     def _enqueue(self, state: State, value: float) -> None:
         """One reading into the buffer, encoded for the tag its entity sends to."""
         entity_id = state.entity_id

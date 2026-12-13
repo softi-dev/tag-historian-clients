@@ -838,6 +838,10 @@ async def test_the_card_says_what_yes_does_and_what_it_does_not(
         "former name",
         "undone",
         "sends sensor.new_meter and no longer sensor.old_meter",
+        # Held to the code in tests/test_replaced_no_loss.py, and to the import's
+        # line in the README ("History only").
+        "what sensor.new_meter measured before this integration began to send it cannot be added",
+        "older than the first reading Tag Historian received live",
         "No reading is adjusted",
         "Nothing is changed in Home Assistant itself",
         "Energy dashboard stay as they are",

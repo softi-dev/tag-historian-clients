@@ -75,7 +75,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final
 
 from homeassistant.components.repairs import RepairsFlow
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.data_entry_flow import FlowResult
@@ -600,6 +600,12 @@ class EntityReplacedRepairFlow(RepairsFlow):
             self._old,
             tag_name_for_entity(self._new),
         )
+        # A reading of the old entity the forwarder still holds - writes held
+        # up since before it went away - goes where the new one is sent, not
+        # under a name that may be no tag's any more. Before the selection
+        # changes: that reloads the entry, and its last flush sends them.
+        if self._entry.state is ConfigEntryState.LOADED:
+            self._entry.runtime_data.forwarder.succeed(self._old, self._new)
         # Read fresh, after the request: the options may have changed while
         # it was out. The new entity takes the old one's place in the
         # selection, once; the old one sends nothing more, under any name.

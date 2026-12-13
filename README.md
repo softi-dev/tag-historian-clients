@@ -571,6 +571,13 @@ years in Tag Historian". Nothing is done until you answer it.
   changed and the card stays. The answer looks again first: if the old entity
   reports again by then, or the new one is gone or no longer its one successor,
   nothing is changed and the card is removed.
+  A reading of the old entity the integration still holds when you answer - the
+  day's allowance was spent before the device went - is sent to that one
+  series too. What the new entity measured before the integration began to send
+  it cannot be added once the two are one series: the history import only takes
+  what is older than the first reading Tag Historian received live (see
+  [Import your history](#import-your-history)),
+  and for this series that is one of the old entity's.
 - **No, they are two devices** changes nothing, and you are not asked about
   those two again.
 - **Ignore** is Home Assistant's own, and it keeps it, until you stop sending
