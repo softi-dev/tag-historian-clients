@@ -150,7 +150,7 @@ the same resume file copies just those.
 | What happened | What the copy does |
 |---|---|
 | Interrupted — Ctrl-C, a reboot, a dropped connection | Run the same command again. The resume file says where every tag got to |
-| A request got no answer | Waits 90 seconds, then asks Tag Historian whether that batch arrived — by the newest reading the tag has been sent, and by reading the batch's time window back — before sending it again: Tag Historian does not deduplicate, so a blind resend could double it |
+| A request got no answer | Waits 90 seconds, then asks Tag Historian whether that batch arrived — by the newest reading the tag has been sent, and by reading the batch's time window back — before sending it again: Tag Historian does not promise to recognise a copy, so a blind resend could double it |
 | Run twice, or the resume file was deleted | Nothing is written twice: a tag only receives readings newer than it already holds (with `--include-older`, only the resume file prevents it) |
 | Started again while a run is still going — cron firing during a `--wait` run | The second one refuses to start: two runs on one resume file would send the same readings twice |
 | The resume file used with a key for another account | Refuses to start: the file's positions belong to the account it was copying into |

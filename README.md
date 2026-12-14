@@ -638,7 +638,7 @@ you the full five seconds on the rarer event and nothing at all on the one that
 happens every time you restart.
 
 A request that does *not* finish in that window is abandoned rather than
-re-sent. The live write endpoint does not deduplicate, and it may already have
+re-sent. The live write endpoint does not promise to recognise a copy, and it may already have
 taken the batch before the connection went, so re-sending it would risk
 doubling readings in your history instead of restoring them. Those readings are
 counted as `dropped_mid_write`, which means that counter can *overstate* the

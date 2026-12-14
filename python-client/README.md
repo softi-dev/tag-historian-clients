@@ -76,7 +76,7 @@ client.write_batch(
 
 One call can carry up to 5000 measurements - the API's own limit, not a client guess. Pass more
 than that and `write_batch()` raises `ValueError` immediately, before any network call: batching
-is one atomic write on the server, so this client won't silently split an over-sized batch into
+is one write on the server (readings stamped more than 10 minutes ahead of its clock are refused row by row; everything else is stored together or not at all), so this client won't silently split an over-sized batch into
 several smaller, non-atomic ones on your behalf. If you have more than 5000 points to send,
 chunk them yourself, in whatever grouping makes sense for your data (e.g. per second, per file).
 
