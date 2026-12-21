@@ -126,6 +126,61 @@ def test_batch_at_exactly_5000_is_sent_in_one_call(make_client):
 
 
 @responses.activate
+def test_a_batch_with_a_reading_ahead_of_the_clock_says_which_and_why(make_client):
+    # MeasurementsController.PostMeasurementBatch since Tag Historian 1.0.116:
+    # a 200, the row refused in its own place, the others stored.
+    why = "The timestamp 2026-12-22T11:00:00Z is 60 minutes ahead of the server's clock"
+    stored = {
+        "success": True,
+        "wasCompressed": False,
+        "storageTier": "Hot",
+        "timestamp": "2026-12-22T10:00:00Z",
+    }
+    refused = {
+        "success": False,
+        "wasCompressed": False,
+        "storageTier": "Refused",
+        "code": "measurement.timestamp_ahead",
+        "message": why,
+        "timestamp": "2026-12-22T11:00:00Z",
+    }
+    responses.add(
+        responses.POST,
+        BATCH_URL,
+        json={
+            "totalCount": 2,
+            "storedCount": 1,
+            "compressedCount": 0,
+            "refusedCount": 1,
+            "processingTimeMs": 3,
+            "results": [stored, refused],
+        },
+        status=200,
+    )
+
+    rows = [MeasurementInput(tag_name="t", value=1.0), MeasurementInput(tag_name="t", value=2.0)]
+    result = make_client().write_batch(rows)
+
+    assert (result.stored_count, result.refused_count) == (1, 1)
+    assert [r.success for r in result.results] == [True, False]
+    assert [r.code for r in result.results] == ["", "measurement.timestamp_ahead"]
+    assert result.results[1].message == why
+    assert len(responses.calls) == 1
+
+
+@responses.activate
+def test_a_batch_answer_from_before_1_0_116_refused_none(make_client):
+    responses.add(
+        responses.POST,
+        BATCH_URL,
+        json={"totalCount": 1, "storedCount": 1, "compressedCount": 0, "processingTimeMs": 1},
+        status=200,
+    )
+    result = make_client().write_batch([MeasurementInput(tag_name="t", value=1.0)])
+    assert result.refused_count == 0
+
+
+@responses.activate
 def test_batch_over_1000_refused_by_a_pre_1_0_35_server_raises_api_error_without_retry(
     make_client, sleeps
 ):

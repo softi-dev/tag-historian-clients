@@ -35,7 +35,7 @@ allowance like any reading. A reading let go of while that allowance was
 spent is the exception: it is over the allowance, not lost to an outage, and
 is not read back (:meth:`StateForwarder._forfeit`). It does not re-send a
 reading Tag Historian may already have, because the live endpoint does not
-deduplicate: where that is IN DOUBT - a batch whose answer was lost, or a run
+promise to recognise a copy: where that is IN DOUBT - a batch whose answer was lost, or a run
 that did not stop cleanly - Tag Historian is asked first how new its newest
 reading of each tag is (:meth:`StateForwarder._async_settle_doubt`), and only
 what is newer than that is sent.
@@ -207,6 +207,7 @@ SAVED_COUNTERS = (
     "dropped_shutdown",
     "dropped_inflight",
     "dropped_not_numeric",
+    "dropped_ahead",
     "gaps_not_read",
 )
 
@@ -235,6 +236,11 @@ FINAL_FLUSH_ATTEMPTS = 5
 # almost always has by then, and then the readings are delivered instead of
 # counted.
 INFLIGHT_WAIT_SECONDS = 5
+
+# How far a reading must be stamped BEFORE the last one sent of its entity for
+# Home Assistant's clock to have been put back. Less is a reading that waited
+# a moment to be handled.
+CLOCK_PUT_BACK_SECONDS = 60
 
 # How many entity ids the "nothing storable here" hint keeps. It is an
 # attribute on a diagnostic sensor, meant to name the offender, not to be a
@@ -386,6 +392,10 @@ class ForwarderStats:
     # "unavailable", which is Home Assistant saying it has nothing to report
     # and is correctly a gap. See :func:`.line_protocol.state_to_value`.
     dropped_not_numeric: int = 0
+    # Readings Tag Historian refused for being stamped too far ahead of its
+    # clock: Home Assistant's own clock or time zone is wrong. Never sent
+    # again, and nothing to do with any plan.
+    dropped_ahead: int = 0
     # Gaps, of one entity each, that the recorder could not be read for, time
     # after time. How many readings were in them nobody knows, so this is not
     # part of the readings dropped.
@@ -485,6 +495,14 @@ class StateForwarder:
         # Everything up to it is accounted for; a gap is what lies between it
         # and the oldest reading still held.
         self._acked: dict[str, float] = {}
+        # Per entity, the first and the last timestamp of what was refused for
+        # being ahead of the clock. NOT the watermark: that would stand in the
+        # future, and everything measured once the clock is right would count
+        # as answered for. What the recorder holds between the two was
+        # answered for, and is not read back (:meth:`_was_ahead`).
+        self._ahead: dict[str, tuple[float, float]] = {}
+        # When that was last in the log.
+        self._ahead_logged_at: float | None = None
         # {entity_id: entity registry id} for what is saved, so the next run
         # finds a renamed entity's buffer and watermark under its new id.
         # Taken while the ids are current: by the time a rename's reload saves,
@@ -717,6 +735,11 @@ class StateForwarder:
             acked[entity_id] = max(float(stamp), acked.get(entity_id, float("-inf")))
         clean = bool(saved.get("clean"))
         self._acked = acked
+        ahead = saved.get("ahead")
+        for saved_id, span in (ahead if isinstance(ahead, dict) else {}).items():
+            if isinstance(span, list) and len(ends := _floats(dict(enumerate(span)))) == 2:
+                entity_id = renamed.get(str(saved_id), str(saved_id))
+                self._ahead[entity_id] = (ends["0"], ends["1"])
         since = {
             renamed.get(entity_id, entity_id): stamp
             for entity_id, stamp in _floats(saved.get("since")).items()
@@ -1074,7 +1097,7 @@ class StateForwarder:
         request is genuinely in flight with a batch already popped off the
         queue, and forcing it false here would let this loop pop the same
         readings a second time and send them twice - the endpoint does not
-        deduplicate. A flush already running is left to finish; the batch it
+        promise to recognise a copy. A flush already running is left to finish; the batch it
         carries is saved, in doubt. :meth:`_async_settle_inflight` has already
         given it its chance by the time this runs.
         """
@@ -1226,6 +1249,7 @@ class StateForwarder:
             "joined": {
                 e: s for e, s in {**self._joined, **self._joining}.items() if e not in self._acked
             },
+            "ahead": {entity_id: list(span) for entity_id, span in self._ahead.items()},
             "save_every": WATERMARK_SAVE_SECONDS,
             "daily_limit": self.daily_limit,
             "counters": {name: getattr(self.stats, name) for name in SAVED_COUNTERS},
@@ -1364,6 +1388,9 @@ class StateForwarder:
 
         stamp = new_state.last_updated
         last = self._last_sent.get(entity_id)
+        if last is not None and (last - stamp).total_seconds() > CLOCK_PUT_BACK_SECONDS:
+            self._clock_put_back(entity_id)
+            last = None
         interval = self._interval_for(entity_id, new_state)
         if last is not None and entity_id in self._trailing:
             due = last + timedelta(seconds=interval)
@@ -1383,6 +1410,20 @@ class StateForwarder:
         self._let_trailing_go(entity_id)
         self._last_sent[entity_id] = stamp
         self._enqueue(new_state, value)
+
+    @callback
+    def _clock_put_back(self, entity_id: str) -> None:
+        """Home Assistant's clock was ahead and has been put right: this entity starts afresh.
+
+        Its last reading went out with a stamp that is still to come. Measured
+        against that one, every reading until then is too soon, and one that
+        repeats its value says nothing new - though Tag Historian may have
+        refused it.
+        """
+        if entity_id in self._trailing:
+            self._send_held(entity_id, self._trailing[entity_id][0].last_updated)
+        self._last_sent.pop(entity_id, None)
+        self._last_value.pop(entity_id, None)
 
     @callback
     def _hold_trailing(self, state: State, value: float) -> None:
@@ -1647,6 +1688,8 @@ class StateForwarder:
                 stamp = state.last_updated.timestamp()
                 if stamp <= start or stamp >= end or stamp < cursor.timestamp():
                     continue
+                if self._was_ahead(name, stamp):
+                    continue
                 value = recorded_state_value(state.entity_id, state.state)
                 if value is None:
                     continue
@@ -1866,7 +1909,7 @@ class StateForwarder:
         yet, the moment this forwarder started listening, because its gap is
         read back from there. An import that stored any of that too would
         double it once the forwarder delivers it, since the live endpoint does
-        not deduplicate - and Tag Historian cannot stop it, because to Tag
+        not promise to recognise a copy - and Tag Historian cannot stop it, because to Tag
         Historian an entity that has never been delivered live has no live
         line yet. None when Tag Historian's own line (its first live reading)
         is the only one.
@@ -2267,6 +2310,8 @@ class StateForwarder:
                 stamp = state.last_updated.timestamp()
                 if stamp <= start or stamp >= end or stamp < cursor.timestamp():
                     continue
+                if self._was_ahead(entity_id, stamp):
+                    continue
                 value = recorded_state_value(state.entity_id, state.state)
                 if value is None:
                     continue
@@ -2441,7 +2486,7 @@ class StateForwarder:
 
         The batch goes back to the front, IN DOUBT: the request may have been
         taken in full before the socket went, and Tag Historian does not
-        deduplicate live writes, so it is asked what it has before any of it
+        promise to recognise a copy, so it is asked what it has before any of it
         is sent again (:meth:`_async_settle_doubt`).
 
         Recorded readings go first, and a batch is never a mix of the two.
@@ -2593,16 +2638,70 @@ class StateForwarder:
         end = self._segments[0] if source is self._queue and self._segments else len(source)
         return min(end, len(source))
 
-    def _acknowledge(self, batch: list[Queued]) -> None:
-        """Move the watermark over a batch Tag Historian has answered for, for good."""
-        for item in batch:
-            if item.timestamp > self._acked.get(item.entity_id, float("-inf")):
-                self._acked[item.entity_id] = item.timestamp
-                self._acked_pace[item.entity_id] = _pace_of(item)
+    def _acknowledge(
+        self, batch: list[Queued], ahead: frozenset[int] | set[int] = frozenset()
+    ) -> None:
+        """Move the watermark over a batch Tag Historian has answered for, for good.
+
+        Not over the readings at the indices ``ahead``, which it refused for
+        being stamped ahead of its clock: they are remembered as answered for
+        beside it (``_ahead``).
+        """
+        for index, item in enumerate(batch):
+            stamp, entity_id = item.timestamp, item.entity_id
+            if index in ahead:
+                first, last = self._ahead.get(entity_id, (stamp, stamp))
+                self._ahead[entity_id] = (min(first, stamp), max(last, stamp))
+            elif stamp > self._acked.get(entity_id, float("-inf")):
+                self._acked[entity_id] = stamp
+                self._acked_pace[entity_id] = _pace_of(item)
+                if entity_id in self._ahead and stamp >= self._ahead[entity_id][1]:
+                    # Past it: nothing of it is ever read back again.
+                    del self._ahead[entity_id]
         if batch is self._inflight:
             # Answered for: not on the wire any more, whatever is saved next.
             self._inflight = None
         self._save_within(WATERMARK_SAVE_SECONDS)
+
+    def _was_ahead(self, entity_id: str, stamp: float) -> bool:
+        """Whether a recorded reading lies where this entity's were refused as ahead of the clock."""
+        span = self._ahead.get(entity_id)
+        return span is not None and span[0] <= stamp <= span[1]
+
+    @staticmethod
+    def _those_ahead(result: WriteResult, batch: list[Queued]) -> set[int]:
+        """The indices of the readings refused for being ahead of the server's clock.
+
+        By the clock the answer names. When it names none, the newest ones, as
+        many as it counts: what is refused is what is stamped latest.
+        """
+        if not result.refused_ahead:
+            return set()
+        if result.outcome is WriteOutcome.ALL_AHEAD:
+            return set(range(len(batch)))
+        if (after := result.ahead_after) is not None:
+            return {i for i, item in enumerate(batch) if int(item.timestamp) > after}
+        newest = sorted(range(len(batch)), key=lambda i: batch[i].timestamp, reverse=True)
+        return set(newest[: result.refused_ahead])
+
+    def _count_ahead(self, result: WriteResult, batch: list[Queued]) -> int:
+        """Count and log what was refused for being ahead of the clock. How many that is."""
+        refused = min(result.refused_ahead, len(batch))
+        if not refused:
+            return 0
+        self.stats.dropped_ahead += refused
+        now = dt_util.utcnow().timestamp()
+        # The clock may be put back in between, hence abs.
+        if self._ahead_logged_at is None or abs(now - self._ahead_logged_at) >= ERROR_LOG_SECONDS:
+            self._ahead_logged_at = now
+            LOGGER.warning(
+                "Tag Historian refused %s readings because Home Assistant's clock is ahead: %s. "
+                "They are not sent again. Check the date, time and time zone of the machine "
+                "Home Assistant runs on",
+                refused,
+                result.message,
+            )
+        return refused
 
     def _abandon_inflight(self) -> None:
         """A batch whose request never came back: held, and in doubt."""
@@ -2790,7 +2889,7 @@ class StateForwarder:
         is newer than that. Then something else has written there since: the
         entity itself, selected once before, or another source of the tag the
         two were merged into. What is no newer than that is not read: the
-        live path does not deduplicate, and Tag Historian judges a reading
+        live path does not promise to recognise a copy, and Tag Historian judges a reading
         older than a tag's newest by its deadband against that newest one,
         not against its neighbours in time - it may keep it or not.
 
@@ -2964,7 +3063,11 @@ class StateForwarder:
             self._handle_server_error(batch, result.message)
             return
 
-        if result.outcome in (WriteOutcome.OK, WriteOutcome.PARTIAL_TAG_QUOTA):
+        if result.outcome in (
+            WriteOutcome.OK,
+            WriteOutcome.PARTIAL_TAG_QUOTA,
+            WriteOutcome.PARTIAL_REFUSED,
+        ):
             self._server_answered()
 
         if result.outcome is WriteOutcome.OK:
@@ -2973,6 +3076,7 @@ class StateForwarder:
             self.stats.last_error = ""
             self.stats.refused_tags = []
             self._unavailable_since = None
+            self._ahead_logged_at = None
             # An issue that outlives its cause teaches people to ignore the
             # repairs panel, so a clean 204 clears every write-path issue.
             self._repairs.async_clear_write_issues(self.hass, self.entry)
@@ -2982,16 +3086,17 @@ class StateForwarder:
         if result.outcome is WriteOutcome.PARTIAL_TAG_QUOTA:
             # Partial success: the points for tags that already exist WERE
             # written. Only the ones that would have created a new tag beyond
-            # the quota were dropped, and re-sending this body would duplicate
-            # everything that landed - the endpoint does not deduplicate. So
-            # the batch is NOT requeued.
+            # the quota were dropped, and re-sending this body could duplicate
+            # everything that landed - the endpoint does not promise to
+            # recognise a copy. So the batch is NOT requeued.
             #
             # The count comes from the body, because the body has it:
             # SkippedNewTagPoints counts POINTS. ``skipped_tags`` counts
             # distinct NAMES, and two refused entities contributing thirty
             # lines each would report 2 dropped and 98 of 100 delivered - 58
             # readings that never existed anywhere, reported as history.
-            self._acknowledge(batch)
+            self._acknowledge(batch, self._those_ahead(result, batch))
+            elsewise = self._count_ahead(result, batch) + result.refused_other
             refused = result.dropped_points
             if refused is None:
                 # The API did not say. It never means "none" - a 422 is raised
@@ -3001,14 +3106,28 @@ class StateForwarder:
                 # to prevent.
                 refused = len(batch)
             refused = min(max(0, refused), len(batch))
-            self.stats.sent += len(batch) - refused
-            self.stats.dropped_quota += refused
+            self.stats.sent += max(0, len(batch) - refused - elsewise)
+            self.stats.dropped_quota += refused + result.refused_other
             self.stats.refused_tags = result.skipped_tags
             self.stats.last_error = result.message
             self._repairs.async_raise_tag_quota_issue(
                 self.hass, self.entry, result.skipped_tags, refused
             )
             self._writes_going_through()
+            return
+
+        if result.outcome in (WriteOutcome.PARTIAL_REFUSED, WriteOutcome.ALL_AHEAD):
+            # Refused for what the readings are, not for what the plan holds:
+            # no card, and no larger plan would have helped. The rest of a
+            # partial one is stored.
+            self._acknowledge(batch, self._those_ahead(result, batch))
+            refused = self._count_ahead(result, batch) + result.refused_other
+            self.stats.sent += max(0, len(batch) - refused)
+            self.stats.dropped_quota += result.refused_other
+            self.stats.last_error = result.message
+            self._unavailable_since = None
+            if result.outcome is WriteOutcome.PARTIAL_REFUSED:
+                self._writes_going_through()
             return
 
         if result.outcome is WriteOutcome.DAILY_QUOTA:

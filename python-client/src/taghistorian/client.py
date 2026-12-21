@@ -68,14 +68,14 @@ _DEFAULT_BASE_URL = "https://api.taghistorian.com"
 #
 # Checking it here is the one client-side validation this package does, and
 # the reason is BEFORE a network call, not auto-chunk-and-retry:
-# MeasurementIngestionService commits a batch atomically (all rows or none,
-# see its own comments on reservation and rollback) and the response
-# describes that single atomic operation (totalCount/storedCount/
-# processingTimeMs for the call that was made). Silently splitting an
-# over-limit call into several smaller ones would turn one atomic operation
-# the caller is reasoning about into several non-atomic ones, and there
-# would be no single honest response left to hand back - a synthetic merge
-# of N responses is not what the server did.
+# MeasurementIngestionService commits a batch as one write (what it stores of
+# it is stored together or not at all; readings stamped too far ahead of its
+# clock are refused row by row, and counted) and the response describes that
+# single write (totalCount/storedCount/refusedCount/processingTimeMs for the
+# call that was made). Silently splitting an over-limit call into several
+# smaller ones would turn one write the caller is reasoning about into several
+# that can fail apart, and there would be no single honest response left to
+# hand back - a synthetic merge of N responses is not what the server did.
 # Raising up front means the caller decides how to split their own batch,
 # with full knowledge of what "batch 3 of 5 failed" would mean for them.
 _MAX_BATCH_SIZE = 5000
@@ -204,6 +204,13 @@ class TagHistorianClient:
         takes at most 1000 and refuses a bigger batch whole, with a 400 that
         surfaces as :class:`~taghistorian.exceptions.TagHistorianAPIError`;
         keep batches to 1000 when talking to one.
+
+        A reading stamped more than ten minutes ahead of the server's clock is
+        refused on its own and the others are stored: no exception, but
+        ``refused_count`` in the result is not 0, and the reading's own entry
+        in ``results`` says why. Check it if your timestamps come from a clock
+        that can be wrong. (:meth:`write` of one such reading raises
+        :class:`~taghistorian.exceptions.TagHistorianAPIError`.)
 
         :raises ValueError: if more than 5000 measurements are passed - the
             server's exact limit (see the module-level comment on

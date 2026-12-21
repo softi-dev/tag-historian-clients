@@ -670,9 +670,9 @@ most installs is the same as yours.
 | `sensor.tag_historian_readings_dropped` | Readings that did not arrive, and why, in the attributes |
 | `sensor.tag_historian_history_import` | Where a history import is - which phase, statistics or readings - with its counts as attributes |
 
-The last one is there on purpose: nothing is dropped silently, so if data is
-missing there is always a counter that moved. Its state adds up every way a
-reading can fail to become history:
+`sensor.tag_historian_readings_dropped` is there on purpose: nothing is dropped
+silently, so if data is missing there is always a counter that moved. Its state
+adds up every way a reading can fail to become history:
 
 | Attribute | What it counts |
 |---|---|
@@ -681,9 +681,10 @@ reading can fail to become history:
 | `dropped_on_shutdown` | Neither delivered nor saved when the integration stopped, because the save failed |
 | `dropped_mid_write` | May or may not have been stored, and nobody can say: their request never came back, or Home Assistant crashed, and Tag Historian could not tell what it has |
 | `dropped_not_a_number` | The entity reported a word this integration cannot store |
+| `dropped_ahead_of_clock` | Refused because it was stamped more than ten minutes ahead of Tag Historian's clock: the clock or the time zone of the machine Home Assistant runs on is wrong. No plan changes that |
 
-`entities_storing_nothing` names the entities behind that last one, so a chart
-that stays empty says why. `dropped_rate_limited` is on the attributes too but
+`entities_storing_nothing` names the entities behind `dropped_not_a_number`, so
+a chart that stays empty says why. `dropped_rate_limited` is on the attributes too but
 is deliberately *not* in the total — those are the readings your minimum
 interval skipped for a newer one, or that only repeated the value sent last,
 which is what you asked it to do. A reading held back and then sent is not among
@@ -719,6 +720,7 @@ Everything below that needs your attention shows up in **Settings → Repairs**.
 | Today's reading allowance is spent | Holds the newest readings — through a restart too — and waits exactly as long as the API asks; it does not hammer a closed door. What no longer fits in the buffer meanwhile is over the allowance: counted, not sent later |
 | Tag Historian is busy, cannot check your key just now, or cannot be reached | Holds the readings and tries again. When Tag Historian answered (busy, or unable to take them just now: `429` or `503`), it waits as long as the API asks (half a minute when the answer names no wait, as a gateway's `503` may not), and raises a card only if that goes on for half an hour; that card never mentions your plan, because this is not about your plan. When nothing answers at all (your network or the host is down), or a gateway in front of Tag Historian answers `502` or `504` in its place, there is no wait to honour: it tries again half a minute after each failed attempt and raises no card (but for a start at which nothing answers for half an hour); the `last_error` attribute on the **readings dropped** sensor says why. A key Tag Historian could not check (it answers `503` with reason `sign_in_unavailable`) is not a key it refused (`401`), and the integration never asks you for a new one for it |
 | Tag Historian answers with an error of its own (`500`, or anything else that says nothing about the readings) | Holds the readings and tries again half a minute later, in smaller and smaller batches - asking first whether the batch was stored after all. A single reading that gets an error every time while another is taken is let go of and counted as `dropped_over_quota`; so is, after an hour of it, one that others wait behind and there is none to try beside. While nothing but errors comes back, whatever is sent, it goes on trying, and lets go of a batch, counted, only after a day of that. A card is raised when it has gone on for half an hour |
+| The machine's clock is ahead | Tag Historian does not store a reading stamped more than ten minutes ahead of its own clock. The integration counts it as `dropped_ahead_of_clock` and writes a warning with both times in the log, at most once an hour; it raises no card and does not send the reading again. The other readings are stored. Once the clock is right, new readings go through at once |
 | Your account cannot write yet | Shows Tag Historian's own explanation, word for word |
 | **Send power sensors more often** no longer fits your plan's daily reading allowance | Sends every entity at the minimum interval, power sensors too, and says why on a card with the numbers; goes back to every 2 seconds by itself when the sum fits again - see [Power sensors more often](#power-sensors-more-often) |
 | An entity you send was renamed | Follows it and keeps its readings arriving in its history; renames the series in Tag Historian if you switched that on, or asks you on a card - see [When you rename an entity](#when-you-rename-an-entity) |
@@ -757,9 +759,9 @@ too long and is cut off - or killed - loses nothing either.
 
 A request that does *not* finish in that window, and any other whose answer
 never came — a timeout, a connection that broke off — may or may not have been
-stored, and the live write endpoint does not deduplicate. So its readings are
-kept, through a restart too, and before anything more is sent Tag Historian is
-asked how new its newest reading of each series is: what it has is not sent
+stored, and the live write endpoint does not promise to recognise a copy. So
+its readings are kept, through a restart too, and before anything more is sent
+Tag Historian is asked how new its newest reading of each series is: what it has is not sent
 again, and what it does not have is. (That it does not have them is believed
 only two minutes after the request, and the readings wait until then: a gateway
 may still be about to hand the request over.) An error in answer to that
@@ -812,7 +814,7 @@ Historian's newest may have only one of them there; the others are counted as
 `dropped_mid_write`. With a longer one, the same goes for one reading the
 interval held back within that second, if it said something new and nothing
 newer took its place. And a request that was on its way when Home Assistant
-crashed, and is held up by a gateway until after the question, is stored
+crashed, and is held up by a gateway until after the question, may be stored
 twice.) If Tag Historian
 cannot say, what may have been sent since the last save — at most about six
 minutes before the crash, and what it was still catching up on — is counted as

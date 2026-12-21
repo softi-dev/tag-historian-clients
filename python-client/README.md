@@ -75,10 +75,24 @@ client.write_batch(
 ```
 
 One call can carry up to 5000 measurements - the API's own limit, not a client guess. Pass more
-than that and `write_batch()` raises `ValueError` immediately, before any network call: batching
-is one atomic write on the server, so this client won't silently split an over-sized batch into
-several smaller, non-atomic ones on your behalf. If you have more than 5000 points to send,
-chunk them yourself, in whatever grouping makes sense for your data (e.g. per second, per file).
+than that and `write_batch()` raises `ValueError` immediately, before any network call: a batch
+is one write on the server, so this client won't silently split an over-sized one into several that
+can fail apart. If you have more than 5000 points to send, chunk them yourself, in whatever
+grouping makes sense for your data (e.g. per second, per file).
+
+A reading stamped more than 10 minutes ahead of the server's clock is not stored. In a batch it is
+refused on its own and the others are stored together, so nothing is raised - look at the result:
+
+```python
+result = client.write_batch(rows)
+if result.refused_count:
+    for row, answer in zip(rows, result.results):
+        if not answer.success:
+            print(row.tag_name, answer.code, answer.message)
+```
+
+Sending such a reading again gets the same answer: the clock or the time zone it was stamped by is
+what needs fixing. `write()` of a single one raises `TagHistorianAPIError`.
 
 The limit was 1000 until Tag Historian 1.0.35. If you point `base_url` at a server older than
 that, keep batches to 1000: it refuses a bigger one whole, with an HTTP `400`

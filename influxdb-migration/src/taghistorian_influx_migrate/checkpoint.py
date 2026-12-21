@@ -2,8 +2,8 @@
 
 A history copy is long - days, when a plan's daily allowance is what paces it
 - and it will be interrupted: a laptop lid, a reboot, a cron job that runs
-once a night. Tag Historian does not deduplicate (a reading sent twice is
-stored twice), so "start again from the beginning" is not a way to resume,
+once a night. Tag Historian does not promise to recognise a copy (a reading
+sent twice may be stored twice), so "start again from the beginning" is not a way to resume,
 and neither is "start from roughly where it stopped". This file is how the
 copy knows exactly.
 

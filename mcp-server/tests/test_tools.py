@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from taghistorian import (
     Alert,
     AlertRule,
+    BatchWriteResult,
     Measurement,
     ReadResult,
     Tag,
@@ -309,6 +310,48 @@ async def test_write_batch_cap_the_llm_is_told_is_the_one_the_client_enforces(mo
     parameter = tool.inputSchema["properties"]["measurements"]["description"]
     assert f"Up to {CLIENT_MAX_BATCH_SIZE} measurements" in parameter
     assert f"More than {CLIENT_MAX_BATCH_SIZE} measurements" in (tool.description or "")
+
+
+async def test_write_batch_says_how_many_were_refused_and_why(mock_client):
+    def row(success, message=""):
+        return WriteResult(
+            success=success,
+            was_compressed=False,
+            storage_tier="Hot" if success else "Refused",
+            message=message,
+            timestamp=datetime(2026, 12, 22, 10, 0, tzinfo=UTC),
+            compression_ratio=0.0,
+        )
+
+    mock_client.write_batch.return_value = BatchWriteResult(
+        total_count=2,
+        stored_count=1,
+        compressed_count=0,
+        processing_time_ms=3,
+        results=[row(True), row(False, "The timestamp is 60 minutes ahead of the server's clock")],
+        refused_count=1,
+    )
+    mcp = build_server(mock_client, make_config(enable_write=True))
+
+    result = await call_tool(
+        mcp,
+        "write_batch_measurements",
+        {"measurements": [{"tag_name": "t", "value": 1.0}, {"tag_name": "t", "value": 2.0}]},
+    )
+
+    text = result.content[0].text
+    assert "1/2 stored" in text
+    assert "1 NOT stored" in text
+    assert "60 minutes ahead" in text
+
+
+async def test_write_batch_does_not_promise_all_or_nothing(mock_client):
+    # Since Tag Historian 1.0.116 one row can be refused and the rest stored.
+    mcp = build_server(mock_client, make_config(enable_write=True))
+    tool = {t.name: t for t in await mcp.list_tools()}["write_batch_measurements"]
+    told = (tool.description or "") + str(tool.inputSchema)
+    assert "atomic" not in told
+    assert "refused on" in told
 
 
 async def test_create_tag_happy_path(mock_client):

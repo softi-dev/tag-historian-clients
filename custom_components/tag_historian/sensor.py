@@ -108,6 +108,7 @@ DELIVERY_SENSORS: tuple[DeliverySensorDescription, ...] = (
             + s.dropped_shutdown
             + s.dropped_inflight
             + s.dropped_not_numeric
+            + s.dropped_ahead
         ),
     ),
 )
@@ -192,6 +193,9 @@ class DeliverySensor(SensorEntity):
             "dropped_on_shutdown": stats.dropped_shutdown,
             "dropped_mid_write": stats.dropped_inflight,
             "dropped_not_a_number": stats.dropped_not_numeric,
+            # Refused for being stamped too far ahead of Tag Historian's clock:
+            # this machine's clock or time zone is wrong, and no plan helps.
+            "dropped_ahead_of_clock": stats.dropped_ahead,
             # Naming them is the point: "3 readings could not be stored" sends
             # somebody hunting, "sensor.house_mode could not be stored" is a
             # decision they can make in ten seconds.

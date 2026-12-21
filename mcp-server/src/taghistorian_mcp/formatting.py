@@ -133,9 +133,18 @@ def format_write_result(tag_name: str, result: WriteResult) -> str:
 
 
 def format_batch_write_result(result: BatchWriteResult) -> str:
-    return (
+    text = (
         f"Batch write: {result.stored_count}/{result.total_count} stored "
         f"({result.compressed_count} compressed away), {result.processing_time_ms}ms."
+    )
+    # getattr: a python-client from before the field counts none.
+    refused = getattr(result, "refused_count", 0)
+    if not refused:
+        return text
+    why = next((r.message for r in result.results if not r.success and r.message), "")
+    return (
+        f"{text} {refused} NOT stored: refused by the server, and the same timestamps will be "
+        f"refused again." + (f" The first: {why}" if why else "")
     )
 
 

@@ -34,6 +34,10 @@ class WriteResult:
     message: str
     timestamp: datetime
     compression_ratio: float
+    # The server's machine-readable reason when ``success`` is False, e.g.
+    # "measurement.timestamp_ahead"; ``message`` says it in words. Empty for a
+    # stored or compressed reading, and from a server older than 1.0.116.
+    code: str = ""
 
     @classmethod
     def _from_json(cls, data: dict) -> WriteResult:
@@ -44,18 +48,29 @@ class WriteResult:
             message=data.get("message", ""),
             timestamp=parse_timestamp(data["timestamp"]),
             compression_ratio=data.get("compressionRatio", 0.0),
+            code=data.get("code") or "",
         )
 
 
 @dataclass(frozen=True)
 class BatchWriteResult:
-    """Response to :meth:`TagHistorianClient.write_batch`."""
+    """Response to :meth:`TagHistorianClient.write_batch`.
+
+    A batch can come back without an exception and still have readings that
+    were not stored: ``refused_count`` of them, each with ``success=False``,
+    a ``code`` and a ``message`` at its own place in ``results``, which are in
+    the order the measurements were passed. Sending those again gets the same
+    answer until their timestamps are right.
+    """
 
     total_count: int
     stored_count: int
     compressed_count: int
     processing_time_ms: int
     results: list[WriteResult] = field(default_factory=list)
+    # Readings stamped more than ten minutes ahead of the server's clock.
+    # 0 from a server older than Tag Historian 1.0.116, which refused none.
+    refused_count: int = 0
 
     @classmethod
     def _from_json(cls, data: dict) -> BatchWriteResult:
@@ -65,6 +80,7 @@ class BatchWriteResult:
             compressed_count=data["compressedCount"],
             processing_time_ms=data["processingTimeMs"],
             results=[WriteResult._from_json(r) for r in data.get("results", [])],
+            refused_count=data.get("refusedCount") or 0,
         )
 
 

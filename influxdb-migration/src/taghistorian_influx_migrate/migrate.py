@@ -13,8 +13,8 @@ live one and live data has rules a history copy has to respect:
   holds: copy the history first, then point Home Assistant at Tag Historian.
   ``--include-older`` overrides it for whoever has already switched and
   accepts the cost, and says so.
-* Tag Historian does not deduplicate either: a reading sent twice is stored
-  twice. That same "only newer" floor, together with the resume file, is what
+* Tag Historian does not promise to recognise a copy either: a reading sent
+  twice may be stored twice. That same "only newer" floor, together with the resume file, is what
   makes running the copy again harmless.
 * The daily readings allowance is shared with live forwarding, and Home
   Assistant does not wait for a refused write - it drops it. So the copy stops
@@ -914,8 +914,8 @@ class Runner:
            the nightly roll-up, and a batch that had arrived and already left
            the server's write buffer - a flush every few minutes, so often
            inside the wait below - read back as nothing and was sent again.
-           Tag Historian does not deduplicate, so every reading the deadband
-           kept was stored twice and charged twice: 100 of 432 readings in a
+           Tag Historian did not recognise a copy then, and does not promise
+           to now, so every reading the deadband kept was stored twice and charged twice: 100 of 432 readings in a
            probe of the server's tiered read, and on a small plan nearly all
            of a history is that old. Not asked for a batch sent under
            --include-older: there the tag already holds newer readings, live

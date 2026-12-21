@@ -326,14 +326,16 @@ def _register_write_tools(mcp: FastMCP, client: TagHistorianClient) -> None:
     def write_batch_measurements(
         measurements: Annotated[
             list[MeasurementItem],
-            Field(description=f"Up to {_MAX_BATCH_SIZE} measurements to write in one atomic call."),
+            Field(description=f"Up to {_MAX_BATCH_SIZE} measurements to write in one call."),
         ],
     ) -> str:
         """Write MULTIPLE real measurements to the customer's Tag Historian
         account in one call. Like write_measurement, this is a genuine,
         billable write against their stored data and tag quota, not a
-        preview or dry run - it just does several at once, atomically (all
-        rows are stored, or none are). More than 5000 measurements in one
+        preview or dry run - it just does several at once. A measurement
+        stamped more than 10 minutes ahead of the server's clock is refused on
+        its own and the answer says so; the others are stored together or not
+        at all. More than 5000 measurements in one
         call is rejected outright; split a larger batch into multiple calls
         yourself. Only available because the server operator explicitly
         enabled write tools for this connection."""

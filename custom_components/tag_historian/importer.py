@@ -59,7 +59,7 @@ anything of yet, when it started listening. Tag Historian cannot draw that
 line: an entity whose live readings are still waiting in the forwarder - over
 the daily allowance, or during an outage - has no first live reading there
 yet, so the import would store them, and the forwarder would then deliver them
-a second time through the live endpoint, which does not deduplicate. The line
+a second time through the live endpoint, which does not promise to recognise a copy. The line
 is taken when the import starts and saved with it.
 
 What it sends is what the live forwarder would have sent: the same numbers and

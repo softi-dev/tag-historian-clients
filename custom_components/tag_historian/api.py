@@ -45,7 +45,7 @@ class TagHistorianUnansweredError(TagHistorianConnectionError):
 
     A timeout, a connection that broke off, a gateway's 502 or 504. Told apart
     from a connection that was never made, where nothing left: the live
-    endpoint does not deduplicate, so a batch in this state is sent again only
+    endpoint does not promise to recognise a copy, so a batch in this state is sent again only
     once Tag Historian has said how far it got
     (:meth:`TagHistorianClient.async_get_newest_readings`).
     """
@@ -162,6 +162,13 @@ class WriteOutcome(Enum):
 
     OK = "ok"
     PARTIAL_TAG_QUOTA = "partial_tag_quota"  # 422 - do NOT retry
+    # 422 for readings refused for something other than the tag limit - stamped
+    # ahead of the server's clock, or sent under a computed tag's name. The
+    # rest of the batch is written. Do NOT retry.
+    PARTIAL_REFUSED = "partial_refused"
+    # 400 - every reading was stamped ahead of the server's clock and nothing
+    # was stored. Do NOT retry: the same stamps get the same answer.
+    ALL_AHEAD = "all_ahead"
     DAILY_QUOTA = "daily_quota"  # 429 (middleware) - wait for Retry-After
     BACK_PRESSURE = "back_pressure"  # 429 (controller) - our saturation
     UNAVAILABLE = "unavailable"  # 503 - wait for Retry-After
@@ -182,10 +189,18 @@ class WriteResult:
     outcome: WriteOutcome
     retry_after: int = 0
     skipped_tags: list[str] = field(default_factory=list)
-    # Points the API says it dropped, from the 422 body. ``None`` means the
-    # body did not say - which is not the same as zero, and the difference is
-    # the whole of :meth:`StateForwarder._handle_result`'s honesty.
+    # Points the API says it dropped for the tag limit, from the 422 body.
+    # ``None`` means the body did not say - which is not the same as zero, and
+    # the difference is the whole of :meth:`StateForwarder._handle_result`'s
+    # honesty.
     dropped_points: int | None = None
+    # Points refused for being stamped too far ahead of the server's clock, and
+    # the epoch second after which a stamp was too far: the clock the body
+    # names plus the margin it names. None when it does not say.
+    refused_ahead: int = 0
+    ahead_after: int | None = None
+    # Points refused for any other reason the body names (a computed tag's name).
+    refused_other: int = 0
     message: str = ""
 
     @property
@@ -195,8 +210,9 @@ class WriteResult:
         422 is deliberately not retryable. It means part of the batch WAS
         written and the rest was refused for a reason resending cannot change;
         the API chose that shape precisely because an Influx client retries a
-        failed request forever with the same body. Retrying it would duplicate
-        the points that landed - the endpoint does not deduplicate.
+        failed request forever with the same body. Retrying it could duplicate
+        the points that landed - the endpoint may recognise an exact copy, and
+        does not promise to.
         """
         return self.outcome in (
             WriteOutcome.DAILY_QUOTA,
@@ -871,15 +887,10 @@ class TagHistorianClient:
         message = str(body.get("message") or body.get("error") or "")
 
         if response.status == 422:
-            # Partial success. Points for tags that already exist WERE written;
-            # only points that would have created a new tag beyond the quota
-            # were dropped. Never retry - see WriteResult.retryable.
-            return WriteResult(
-                WriteOutcome.PARTIAL_TAG_QUOTA,
-                skipped_tags=_parse_skipped_tags(message),
-                dropped_points=_parse_dropped_points(message),
-                message=message,
-            )
+            # Partial success: some points were dropped and the rest WERE
+            # written. The body says for what. Never retry - see
+            # WriteResult.retryable.
+            return _classify_422(message)
 
         if response.status == 429:
             return WriteResult(
@@ -909,6 +920,16 @@ class TagHistorianClient:
             LOGGER.debug("Tag Historian answered a write with %s: %s", response.status, message)
             return WriteResult(
                 WriteOutcome.SERVER_ERROR, message=message or f"write answered {response.status}"
+            )
+
+        if response.status == 400 and (ahead := _AHEAD_RE.search(message)):
+            # Not a body built wrong: a clock that is. The forwarder logs it,
+            # now and then rather than once a batch.
+            return WriteResult(
+                WriteOutcome.ALL_AHEAD,
+                refused_ahead=int(ahead.group(1)),
+                ahead_after=_ahead_after(ahead),
+                message=message,
             )
 
         # 400 and 413 mean this integration built a body the endpoint cannot
@@ -1007,6 +1028,56 @@ _SKIPPED_TAGS_RE = re.compile(r"new tags: ([^)]*)\)")
 # and 60 points - so counting the names is off by a factor of thirty and every
 # one of those points gets reported as delivered.
 _DROPPED_POINTS_RE = re.compile(r"^\s*(\d+)\s+points dropped\b", re.IGNORECASE)
+
+
+# The other things a write is refused points for, in the same body: "3 points
+# dropped: stamped more than 10 minutes ahead of the server's clock
+# (2026-12-22T10:00:00Z; the first is ..." and "2 points dropped: the names are
+# computed tags', which take no readings (...)". One body can name several, in
+# any order. A tag name holds neither a space nor a colon, so it cannot be
+# mistaken for one of these.
+_QUOTA_RE = re.compile(r"(\d+) points dropped: tag quota exceeded", re.IGNORECASE)
+_AHEAD_RE = re.compile(
+    r"(\d+) points dropped: stamped more than (\d+) minutes ahead of the server's clock"
+    r"(?: \(([^;)]+))?",
+    re.IGNORECASE,
+)
+_COMPUTED_RE = re.compile(r"(\d+) points dropped: the names are computed tags", re.IGNORECASE)
+
+
+def _ahead_after(match: re.Match[str]) -> int | None:
+    """The epoch second after which the server took a stamp to be ahead of its clock.
+
+    Its clock is written to the whole second below, and so is every stamp this
+    integration sends, so "later than this second" is exactly its own test.
+    """
+    clock = _parse_time(match.group(3))
+    return None if clock is None else int(clock.timestamp()) + int(match.group(2)) * 60
+
+
+def _classify_422(message: str) -> WriteResult:
+    """What a 422 dropped points for, by what its body says.
+
+    The tag limit is one reason of three, and the only one a repair card and a
+    larger plan have anything to do with. A body that names none of them is
+    read as the tag limit's, whole batch refused, as it always was.
+    """
+    ahead = _AHEAD_RE.search(message)
+    computed = _COMPUTED_RE.search(message)
+    quota = _QUOTA_RE.search(message)
+    by_quota = quota is not None or (ahead is None and computed is None)
+    dropped: int | None = 0
+    if by_quota:
+        dropped = int(quota.group(1)) if quota is not None else _parse_dropped_points(message)
+    return WriteResult(
+        WriteOutcome.PARTIAL_TAG_QUOTA if by_quota else WriteOutcome.PARTIAL_REFUSED,
+        skipped_tags=_parse_skipped_tags(message),
+        dropped_points=dropped,
+        refused_ahead=int(ahead.group(1)) if ahead is not None else 0,
+        ahead_after=_ahead_after(ahead) if ahead is not None else None,
+        refused_other=int(computed.group(1)) if computed is not None else 0,
+        message=message,
+    )
 
 
 def _parse_skipped_tags(message: str) -> list[str]:
