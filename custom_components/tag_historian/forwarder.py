@@ -174,6 +174,10 @@ ERROR_STEP_SECONDS = 120
 # How often, at most, an error that goes on is in the log as one.
 ERROR_LOG_SECONDS = 60 * 60
 
+# How many separate runs of readings refused for a wrong clock are remembered
+# per entity (StateForwarder._remember_ahead).
+MAX_AHEAD_SPANS = 16
+
 # How many times, and how far apart, a gap the recorder could not be read for
 # is tried again. Live readings wait behind it meanwhile. Then it is let go of,
 # counted.
@@ -495,14 +499,19 @@ class StateForwarder:
         # Everything up to it is accounted for; a gap is what lies between it
         # and the oldest reading still held.
         self._acked: dict[str, float] = {}
-        # Per entity, the first and the last timestamp of what was refused for
-        # being ahead of the clock. NOT the watermark: that would stand in the
-        # future, and everything measured once the clock is right would count
-        # as answered for. What the recorder holds between the two was
-        # answered for, and is not read back (:meth:`_was_ahead`).
-        self._ahead: dict[str, tuple[float, float]] = {}
-        # When that was last in the log.
-        self._ahead_logged_at: float | None = None
+        # Per entity, the first and the last timestamp of each run of readings
+        # refused for being ahead of the clock. NOT the watermark: that would
+        # stand in the future, and everything measured once the clock is right
+        # would count as answered for. What the recorder holds inside one was
+        # answered for, and is not read back (:meth:`_was_ahead`). One span per
+        # run, oldest first: a single one from the first to the last would
+        # cover the right time between two of them, and what was missed then.
+        self._ahead: dict[str, list[tuple[float, float]]] = {}
+        # The entities whose newest answered reading was refused so: the next
+        # one refused belongs to the same run.
+        self._ahead_now: set[str] = set()
+        # When a refusal of each kind was last in the log.
+        self._refused_logged_at: dict[str, float] = {}
         # {entity_id: entity registry id} for what is saved, so the next run
         # finds a renamed entity's buffer and watermark under its new id.
         # Taken while the ids are current: by the time a rename's reload saves,
@@ -736,10 +745,11 @@ class StateForwarder:
         clean = bool(saved.get("clean"))
         self._acked = acked
         ahead = saved.get("ahead")
-        for saved_id, span in (ahead if isinstance(ahead, dict) else {}).items():
-            if isinstance(span, list) and len(ends := _floats(dict(enumerate(span)))) == 2:
-                entity_id = renamed.get(str(saved_id), str(saved_id))
-                self._ahead[entity_id] = (ends["0"], ends["1"])
+        for saved_id, spans in (ahead if isinstance(ahead, dict) else {}).items():
+            entity_id = renamed.get(str(saved_id), str(saved_id))
+            for span in spans if isinstance(spans, list) else []:
+                if isinstance(span, list) and len(ends := _floats(dict(enumerate(span)))) == 2:
+                    self._remember_ahead(entity_id, (ends["0"], ends["1"]))
         since = {
             renamed.get(entity_id, entity_id): stamp
             for entity_id, stamp in _floats(saved.get("since")).items()
@@ -1249,7 +1259,7 @@ class StateForwarder:
             "joined": {
                 e: s for e, s in {**self._joined, **self._joining}.items() if e not in self._acked
             },
-            "ahead": {entity_id: list(span) for entity_id, span in self._ahead.items()},
+            "ahead": {e: [list(span) for span in spans] for e, spans in self._ahead.items()},
             "save_every": WATERMARK_SAVE_SECONDS,
             "daily_limit": self.daily_limit,
             "counters": {name: getattr(self.stats, name) for name in SAVED_COUNTERS},
@@ -2650,23 +2660,51 @@ class StateForwarder:
         for index, item in enumerate(batch):
             stamp, entity_id = item.timestamp, item.entity_id
             if index in ahead:
-                first, last = self._ahead.get(entity_id, (stamp, stamp))
-                self._ahead[entity_id] = (min(first, stamp), max(last, stamp))
-            elif stamp > self._acked.get(entity_id, float("-inf")):
+                span = (stamp, stamp)
+                if entity_id in self._ahead_now and self._ahead.get(entity_id):
+                    first, last = self._ahead[entity_id].pop()
+                    span = (min(first, stamp), max(last, stamp))
+                self._remember_ahead(entity_id, span)
+                self._ahead_now.add(entity_id)
+                continue
+            self._ahead_now.discard(entity_id)
+            if stamp > self._acked.get(entity_id, float("-inf")):
                 self._acked[entity_id] = stamp
                 self._acked_pace[entity_id] = _pace_of(item)
-                if entity_id in self._ahead and stamp >= self._ahead[entity_id][1]:
-                    # Past it: nothing of it is ever read back again.
-                    del self._ahead[entity_id]
+                if entity_id in self._ahead:
+                    # Past one: nothing of it is ever read back again.
+                    left = [span for span in self._ahead[entity_id] if span[1] > stamp]
+                    if left:
+                        self._ahead[entity_id] = left
+                    else:
+                        del self._ahead[entity_id]
         if batch is self._inflight:
             # Answered for: not on the wire any more, whatever is saved next.
             self._inflight = None
         self._save_within(WATERMARK_SAVE_SECONDS)
 
+    def _remember_ahead(self, entity_id: str, span: tuple[float, float]) -> None:
+        """Add a run of refused readings, joining the two nearest when there are too many.
+
+        Newest answered last, which is the one the next refused reading may
+        belong to. Joining the nearest covers the least time that was not
+        refused: a clock that sways about the limit makes many short runs close
+        together.
+        """
+        spans = self._ahead.setdefault(entity_id, [])
+        spans.append(span)
+        if len(spans) <= MAX_AHEAD_SPANS:
+            return
+        newest = spans.pop()
+        spans.sort()
+        nearest = min(range(len(spans) - 1), key=lambda i: spans[i + 1][0] - spans[i][1])
+        first, second = spans[nearest], spans.pop(nearest + 1)
+        spans[nearest] = (first[0], max(first[1], second[1]))
+        spans.append(newest)
+
     def _was_ahead(self, entity_id: str, stamp: float) -> bool:
         """Whether a recorded reading lies where this entity's were refused as ahead of the clock."""
-        span = self._ahead.get(entity_id)
-        return span is not None and span[0] <= stamp <= span[1]
+        return any(first <= stamp <= last for first, last in self._ahead.get(entity_id, ()))
 
     @staticmethod
     def _those_ahead(result: WriteResult, batch: list[Queued]) -> set[int]:
@@ -2690,10 +2728,7 @@ class StateForwarder:
         if not refused:
             return 0
         self.stats.dropped_ahead += refused
-        now = dt_util.utcnow().timestamp()
-        # The clock may be put back in between, hence abs.
-        if self._ahead_logged_at is None or abs(now - self._ahead_logged_at) >= ERROR_LOG_SECONDS:
-            self._ahead_logged_at = now
+        if self._refusal_to_log("ahead"):
             LOGGER.warning(
                 "Tag Historian refused %s readings because Home Assistant's clock is ahead: %s. "
                 "They are not sent again. Check the date, time and time zone of the machine "
@@ -2702,6 +2737,39 @@ class StateForwarder:
                 result.message,
             )
         return refused
+
+    def _count_other(self, result: WriteResult) -> int:
+        """Count and log what was refused for its name being a computed tag's. How many that is.
+
+        It goes on for every reading of the entity until a person acts, and
+        there is no card for it: the log is where it is said.
+        """
+        if not result.refused_other:
+            return 0
+        self.stats.dropped_quota += result.refused_other
+        if self._refusal_to_log("other"):
+            LOGGER.warning(
+                "Tag Historian refused %s readings sent under the name of a computed tag, which "
+                "takes none: %s. They are not sent again. Delete that computed tag in Tag "
+                "Historian Explorer, or stop sending the entity",
+                result.refused_other,
+                result.message,
+            )
+        return result.refused_other
+
+    def _refusal_to_log(self, kind: str) -> bool:
+        """Whether a refusal of this kind is to be logged now: once an hour at most.
+
+        Whatever is accepted in between: a clock near the limit has its
+        readings taken and refused by turns.
+        """
+        now = dt_util.utcnow().timestamp()
+        last = self._refused_logged_at.get(kind)
+        # The clock may be put back in between, hence abs.
+        if last is not None and abs(now - last) < ERROR_LOG_SECONDS:
+            return False
+        self._refused_logged_at[kind] = now
+        return True
 
     def _abandon_inflight(self) -> None:
         """A batch whose request never came back: held, and in doubt."""
@@ -3076,7 +3144,6 @@ class StateForwarder:
             self.stats.last_error = ""
             self.stats.refused_tags = []
             self._unavailable_since = None
-            self._ahead_logged_at = None
             # An issue that outlives its cause teaches people to ignore the
             # repairs panel, so a clean 204 clears every write-path issue.
             self._repairs.async_clear_write_issues(self.hass, self.entry)
@@ -3096,7 +3163,7 @@ class StateForwarder:
             # lines each would report 2 dropped and 98 of 100 delivered - 58
             # readings that never existed anywhere, reported as history.
             self._acknowledge(batch, self._those_ahead(result, batch))
-            elsewise = self._count_ahead(result, batch) + result.refused_other
+            elsewise = self._count_ahead(result, batch) + self._count_other(result)
             refused = result.dropped_points
             if refused is None:
                 # The API did not say. It never means "none" - a 422 is raised
@@ -3107,7 +3174,7 @@ class StateForwarder:
                 refused = len(batch)
             refused = min(max(0, refused), len(batch))
             self.stats.sent += max(0, len(batch) - refused - elsewise)
-            self.stats.dropped_quota += refused + result.refused_other
+            self.stats.dropped_quota += refused
             self.stats.refused_tags = result.skipped_tags
             self.stats.last_error = result.message
             self._repairs.async_raise_tag_quota_issue(
@@ -3121,9 +3188,8 @@ class StateForwarder:
             # no card, and no larger plan would have helped. The rest of a
             # partial one is stored.
             self._acknowledge(batch, self._those_ahead(result, batch))
-            refused = self._count_ahead(result, batch) + result.refused_other
+            refused = self._count_ahead(result, batch) + self._count_other(result)
             self.stats.sent += max(0, len(batch) - refused)
-            self.stats.dropped_quota += result.refused_other
             self.stats.last_error = result.message
             self._unavailable_since = None
             if result.outcome is WriteOutcome.PARTIAL_REFUSED:

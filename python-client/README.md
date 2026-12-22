@@ -91,8 +91,8 @@ if result.refused_count:
             print(row.tag_name, answer.code, answer.message)
 ```
 
-Sending such a reading again gets the same answer: the clock or the time zone it was stamped by is
-what needs fixing. `write()` of a single one raises `TagHistorianAPIError`.
+Such a reading is refused for as long as its timestamp is more than ten minutes ahead of the
+server's clock. Check the clock and the time zone it was stamped by. `write()` of a single one raises `TagHistorianAPIError`.
 
 The limit was 1000 until Tag Historian 1.0.35. If you point `base_url` at a server older than
 that, keep batches to 1000: it refuses a bigger one whole, with an HTTP `400`

@@ -167,7 +167,7 @@ class WriteOutcome(Enum):
     # rest of the batch is written. Do NOT retry.
     PARTIAL_REFUSED = "partial_refused"
     # 400 - every reading was stamped ahead of the server's clock and nothing
-    # was stored. Do NOT retry: the same stamps get the same answer.
+    # was stored. Do NOT retry: the stamps are wrong until the clock is right.
     ALL_AHEAD = "all_ahead"
     DAILY_QUOTA = "daily_quota"  # 429 (middleware) - wait for Retry-After
     BACK_PRESSURE = "back_pressure"  # 429 (controller) - our saturation

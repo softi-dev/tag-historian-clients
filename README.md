@@ -676,7 +676,7 @@ adds up every way a reading can fail to become history:
 
 | Attribute | What it counts |
 |---|---|
-| `dropped_over_quota` | Refused because it needed a series your plan has no room for, or refused for good for another reason that `last_error` names: an account that may not write just now, a batch Tag Historian could not take (`400`, `413`), or a reading it answers with an error every time |
+| `dropped_over_quota` | Refused because it needed a series your plan has no room for, or refused for good for another reason that `last_error` names: a reading sent under the name of a computed tag, which takes no readings (in the log too, at most once an hour), an account that may not write just now, a batch Tag Historian could not take (`400`, `413`), or a reading it answers with an error every time |
 | `dropped_queue_overflow` | Evicted from a full buffer, oldest first. During an outage they are read back from the recorder once Tag Historian answers again, while the recorder still has them; while today's reading allowance is spent they are over the allowance and are not |
 | `dropped_on_shutdown` | Neither delivered nor saved when the integration stopped, because the save failed |
 | `dropped_mid_write` | May or may not have been stored, and nobody can say: their request never came back, or Home Assistant crashed, and Tag Historian could not tell what it has |

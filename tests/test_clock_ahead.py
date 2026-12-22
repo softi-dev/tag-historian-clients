@@ -25,7 +25,10 @@ from custom_components.tag_historian.api import (
     WriteResult,
 )
 from custom_components.tag_historian.const import DOMAIN, ISSUE_TAG_QUOTA
-from custom_components.tag_historian.forwarder import ForwarderStats
+from custom_components.tag_historian.forwarder import (
+    MAX_AHEAD_SPANS,
+    ForwarderStats,
+)
 from custom_components.tag_historian.repairs import issue_id
 from custom_components.tag_historian.sensor import DELIVERY_SENSORS
 
@@ -313,8 +316,95 @@ async def test_a_file_with_nonsense_about_the_clock_still_loads(
         hass_storage,
         clean=True,
         acked={POWER: datetime(2026, 10, 17, 7, tzinfo=UTC).timestamp()},
-        ahead={POWER: ["x", 1], DOOR: 7, "sensor.a": [1.0, 2.0]},
+        ahead={POWER: [["x", 1], 3], DOOR: 7, "sensor.a": [[1.0, 2.0], [5.0, 6.0]]},
         queue=[],
     )
     forwarder = await started(Server())
-    assert forwarder._ahead == {"sensor.a": (1.0, 2.0)}
+    assert forwarder._ahead == {"sensor.a": [(1.0, 2.0), (5.0, 6.0)]}
+
+
+async def test_the_right_time_between_two_wrong_ones_is_still_read_back(
+    hass: HomeAssistant, started, recorder, freezer
+) -> None:
+    """A year ahead once, an hour ahead a month later: what is missed after that is no refusal."""
+    server = ClockServer()
+    forwarder = await started(server)
+    await put(hass, recorder, freezer, POWER, 1)
+    await later(hass)
+    for value, ahead in ((101, timedelta(days=365)), (102, timedelta(hours=1))):
+        server.put_ahead(freezer, ahead)
+        await put(hass, recorder, freezer, POWER, value)
+        await later(hass)
+        server.put_right(freezer)
+        freezer.tick(timedelta(days=30))
+        await put(hass, recorder, freezer, POWER, value - 99)
+        await later(hass)
+    assert len(server.refused) == 2
+    await forwarder.async_shutdown()
+
+    missed(recorder, freezer, POWER, 6)
+    missed(recorder, freezer, POWER, 7)
+    freezer.tick(timedelta(hours=1))
+    again = await started(server)
+    await put(hass, recorder, freezer, POWER, 8)
+    await drain(hass, freezer)
+
+    assert server.values() == [1.0, 2.0, 3.0, 6.0, 7.0, 8.0]
+    assert again.stats.dropped_ahead == 2
+
+
+async def test_many_runs_are_joined_where_they_are_nearest(hass: HomeAssistant, started) -> None:
+    forwarder = await started(Server())
+    for at in range(MAX_AHEAD_SPANS):
+        forwarder._remember_ahead(POWER, (at * 1000.0, at * 1000.0 + 10))
+    forwarder._remember_ahead(POWER, (3_020.0, 3_030.0))
+    forwarder._remember_ahead(POWER, (90_000.0, 90_010.0))
+    spans = forwarder._ahead[POWER]
+    assert len(spans) == MAX_AHEAD_SPANS
+    assert spans[-1] == (90_000.0, 90_010.0), "the newest, which the next may belong to"
+    assert forwarder._was_ahead(POWER, 3_015.0)
+    assert not forwarder._was_ahead(POWER, 50_000.0)
+
+
+async def test_a_clock_about_the_limit_is_in_the_log_once_an_hour(
+    hass: HomeAssistant, started, recorder, freezer, caplog
+) -> None:
+    """Taken and refused by turns: an accepted batch does not start the hour anew."""
+    server = ClockServer()
+    server.put_ahead(freezer, timedelta(seconds=580))
+    forwarder = await started(server)
+    for value in range(1, 11):
+        by = timedelta(seconds=60 if value % 2 else -60)
+        server.put_ahead(freezer, by)
+        await put(hass, recorder, freezer, POWER, value)
+        await later(hass)
+    await drain(hass, freezer, 3)
+
+    assert forwarder.stats.dropped_ahead == 5
+    assert forwarder.stats.sent == 5
+    assert caplog.text.count("Home Assistant's clock is ahead") == 1
+
+
+async def test_a_computed_tags_name_is_said_in_the_log(
+    hass: HomeAssistant, entry, started, recorder, freezer, caplog
+) -> None:
+    """There is no card for it, and the next clean batch clears last_error."""
+
+    class Computed:
+        async def async_write(self, body: str) -> WriteResult:
+            return WriteResult(
+                WriteOutcome.PARTIAL_REFUSED,
+                refused_other=1,
+                message=f"1 {COMPUTED}; {WRITTEN}",
+            )
+
+    forwarder = await started(Computed())
+    for value in range(1, 6):
+        await put(hass, recorder, freezer, POWER, value)
+        await later(hass)
+
+    assert forwarder.stats.dropped_quota == 5
+    assert _card(hass, entry) is None
+    said = [r for r in caplog.records if "computed tag, which takes none" in r.getMessage()]
+    assert len(said) == 1
+    assert "sensor.sum" in said[0].getMessage()

@@ -59,8 +59,9 @@ class BatchWriteResult:
     A batch can come back without an exception and still have readings that
     were not stored: ``refused_count`` of them, each with ``success=False``,
     a ``code`` and a ``message`` at its own place in ``results``, which are in
-    the order the measurements were passed. Sending those again gets the same
-    answer until their timestamps are right.
+    the order the measurements were passed. Each is refused for
+    as long as its timestamp is more than ten minutes ahead of the server's
+    clock: check the clock and the time zone it was stamped by.
     """
 
     total_count: int

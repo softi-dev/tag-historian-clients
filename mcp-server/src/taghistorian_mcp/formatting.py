@@ -143,8 +143,9 @@ def format_batch_write_result(result: BatchWriteResult) -> str:
         return text
     why = next((r.message for r in result.results if not r.success and r.message), "")
     return (
-        f"{text} {refused} NOT stored: refused by the server, and the same timestamps will be "
-        f"refused again." + (f" The first: {why}" if why else "")
+        f"{text} {refused} NOT stored: refused by the server for as long as their timestamps are "
+        f"more than 10 minutes ahead of its clock. Check the clock and time zone they were "
+        f"stamped by." + (f" The first: {why}" if why else "")
     )
 
 
