@@ -90,6 +90,12 @@ jobs:
           # package, and this job would test the past.
           python-version: "3.14"
       - run: pip install pytest-homeassistant-custom-component
+      # What Home Assistant ships with, not the newest there is: its Bluetooth
+      # test fixtures patch habluetooth by name, and habluetooth 10 (2026-12-20)
+      # took one of those names away before a test package had followed.
+      - run: |
+          CONSTRAINTS=$(python -c "import homeassistant, pathlib; print(pathlib.Path(homeassistant.__file__).with_name('package_constraints.txt'))")
+          pip install -c "$CONSTRAINTS" pytest-homeassistant-custom-component habluetooth
       - run: pip freeze | grep -i -E "^(homeassistant|pytest-homeassistant-custom-component)=="
       - run: python -m pytest
 
