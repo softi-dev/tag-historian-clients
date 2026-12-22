@@ -373,15 +373,15 @@ async def test_a_clock_about_the_limit_is_in_the_log_once_an_hour(
     server = ClockServer()
     server.put_ahead(freezer, timedelta(seconds=580))
     forwarder = await started(server)
-    for value in range(1, 11):
-        by = timedelta(seconds=60 if value % 2 else -60)
-        server.put_ahead(freezer, by)
+    for value in range(1, 7):
+        # On either side of the limit, and each batch answered before the next.
+        wrong = timedelta(seconds=640 if value % 2 else 580)
+        server.put_ahead(freezer, wrong - server.ahead)
         await put(hass, recorder, freezer, POWER, value)
-        await later(hass)
-    await drain(hass, freezer, 3)
+        await drain(hass, freezer, 3)
 
-    assert forwarder.stats.dropped_ahead == 5
-    assert forwarder.stats.sent == 5
+    assert forwarder.stats.dropped_ahead == 3
+    assert forwarder.stats.sent == 3
     assert caplog.text.count("Home Assistant's clock is ahead") == 1
 
 
