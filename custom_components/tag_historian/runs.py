@@ -91,6 +91,10 @@ class Source:
     name: str
     tag: str
     complete_to: datetime | None = None
+    # A machine's id is made from its series' name. These are the ids it had
+    # under the names before: renamed, or continued by a new plug's series, it
+    # is the same machine, with the same entity and the same runs.
+    former: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -165,7 +169,15 @@ def parse_source(raw: Any) -> Source | None:
     kind = raw.get("kind")
     if source_id is None or name is None or tag is None or kind not in (LOAD, MACHINE):
         return None
-    return Source(source_id.lower(), kind, name, tag, _time(raw.get("completeTo")))
+    former = raw.get("formerIds")
+    return Source(
+        source_id.lower(),
+        kind,
+        name,
+        tag,
+        _time(raw.get("completeTo")),
+        tuple(f.lower() for f in map(_text, former if isinstance(former, list) else []) if f),
+    )
 
 
 def parse_run(raw: Any) -> Run | None:
@@ -201,6 +213,20 @@ def _otherwise(said: Run, now: Run) -> bool:
     return off > max(ENERGY_LEAST_KWH, ENERGY_SHARE * max(said.energy_kwh, now.energy_kwh))
 
 
+def renamed(before: Iterable[str], sources: dict[str, Source]) -> dict[str, str]:
+    """Which sources of before are named otherwise now: {the id it had: the id it has}."""
+    old = set(before)
+    moved: dict[str, str] = {}
+    for source in sources.values():
+        if source.source_id in old:
+            continue
+        for former in source.former:
+            if former in old and former not in sources and former not in moved:
+                moved[former] = source.source_id
+                break
+    return moved
+
+
 def compare(
     known: Iterable[Run],
     sources_before: Iterable[str],
@@ -213,7 +239,11 @@ def compare(
 
     ``known`` is what the answers before left. A run missing from this one is
     taken to be the run of the same load that overlaps it in time, when there
-    is one: found again at another start, it has another id. Otherwise it is
+    is one: found again at another start, it has another id. That is said only
+    when it is another run than was fired. A run that overlaps one that is known
+    is never news: it is a part of what was told, found to be two. Nor is it
+    when the known one began before ``complete_from``: that run is not whole in
+    the answer, and stays what it was fired as. Otherwise a missing run is
     gone only where the answer is complete: it began after ``complete_from``
     and ended before its source's ``complete_to``.
     """
@@ -249,9 +279,34 @@ def compare(
         )
         if other is not None:
             replaced.add(other.run_id)
-            keep[run.run_id] = replace(run, fired=other.fired)
-            if other.fired:
+            if other.start < complete_from:
+                keep[other.run_id] = other
+                continue
+            said_so = other.fired and not other.gone and not _otherwise(other, run)
+            # As it was fired, as above, under the id it has now.
+            keep[run.run_id] = replace(
+                run,
+                fired=other.fired,
+                start=other.start if said_so else run.start,
+                end=other.end if said_so else run.end,
+                energy_kwh=other.energy_kwh if said_so else run.energy_kwh,
+            )
+            if other.fired and not said_so:
                 events.append(RunEvent(REVISED, run, replaces=other.run_id))
+            continue
+
+        part_of = next(
+            (
+                k
+                for k in before.values()
+                if k.source_id == run.source_id and k.start < run.end and run.start < k.end
+            ),
+            None,
+        )
+        if part_of is not None:
+            keep[run.run_id] = replace(run, fired=part_of.fired)
+            if part_of.fired:
+                events.append(RunEvent(REVISED, run, replaces=part_of.run_id))
             continue
 
         news = run.source_id in old_sources and now - run.end <= FIRED_WITHIN
@@ -339,7 +394,13 @@ class FinishedRuns(DataUpdateCoordinator[dict[str, Source]]):
     def _to_save(sources: dict[str, Source], runs: dict[str, Run]) -> dict[str, Any]:
         return {
             "sources": [
-                {"id": s.source_id, "kind": s.kind, "name": s.name, "tagName": s.tag}
+                {
+                    "id": s.source_id,
+                    "kind": s.kind,
+                    "name": s.name,
+                    "tagName": s.tag,
+                    "formerIds": list(s.former),
+                }
                 for _, s in sorted(sources.items())
             ],
             "runs": [
@@ -450,8 +511,17 @@ class FinishedRuns(DataUpdateCoordinator[dict[str, Source]]):
             if source is not None
         }
         listed = [run for run in map(parse_run, answer.body.get("runs") or []) if run is not None]
+        moved = renamed(self._known, sources)
         runs, events = compare(
-            self._runs.values(), self._known, sources, listed, complete_from, dt_util.utcnow()
+            [
+                replace(run, source_id=moved.get(run.source_id, run.source_id))
+                for run in self._runs.values()
+            ],
+            [moved.get(source_id, source_id) for source_id in self._known],
+            sources,
+            listed,
+            complete_from,
+            dt_util.utcnow(),
         )
 
         # Saved before anything is fired: see "A RUN IS FIRED ONCE" above.
@@ -465,6 +535,9 @@ class FinishedRuns(DataUpdateCoordinator[dict[str, Source]]):
                 self._slower()
                 raise UpdateFailed(f"Could not save the finished runs: {err}") from err
             self._saved = to_save
+        for old, new in moved.items():
+            if old in self._waiting:
+                self._waiting[new] = self._waiting.pop(old)
         self._runs = runs
         self._known = sources
         self._etag = answer.etag

@@ -7,7 +7,9 @@ out to be none, ``run_withdrawn`` (runs.py says when each is said).
 
 ONE ENTITY EACH, for as long as the load or the machine is there. A load
 renamed in Tag Historian keeps its entity, its history and the automations
-that point at it. One that is deleted there has its entity removed at the next
+that point at it, and so does a machine whose power series is renamed or is
+continued by a new plug's: its id is another then, and the answer says which it
+had. One that is deleted there has its entity removed at the next
 answer. They are on from the start: each is something the account's owner made
 in Tag Historian, by name.
 
@@ -39,7 +41,7 @@ from typing import TYPE_CHECKING
 from homeassistant.components.event import DOMAIN as EVENT_DOMAIN
 from homeassistant.components.event import EventEntity
 from homeassistant.const import STATE_UNAVAILABLE
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.storage import Store
@@ -47,7 +49,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import slugify
 
 from .const import DOMAIN, STORAGE_KEY_RUNS, STORAGE_VERSION
-from .runs import EVENT_TYPES, MACHINE, FinishedRuns, RunEvent, Source
+from .runs import EVENT_TYPES, MACHINE, FinishedRuns, RunEvent, Source, renamed
 
 if TYPE_CHECKING:
     from . import TagHistorianConfigEntry
@@ -69,26 +71,44 @@ async def async_setup_entry(
         entry.runtime_data.client,
         Store(hass, STORAGE_VERSION, STORAGE_KEY_RUNS.format(entry_id=entry.entry_id)),
     )
-    known: set[str] = set()
+    known: dict[str, RunEventEntity] = {}
 
     def _entity(source: Source) -> RunEventEntity:
-        known.add(source.source_id)
-        return RunEventEntity(feed, f"{prefix}{source.source_id}", source)
+        entity = RunEventEntity(feed, f"{prefix}{source.source_id}", source)
+        known[source.source_id] = entity
+        return entity
+
+    @callback
+    def _carry_over(sources: dict[str, Source]) -> None:
+        # The entity of a machine that has another id now is that machine's.
+        # From the registry and not from what this run has seen, so that a
+        # stop between the save and this is made good at the next start.
+        registered = {
+            existing.unique_id[len(prefix) :]: existing.entity_id
+            for existing in er.async_entries_for_config_entry(registry, entry.entry_id)
+            if existing.domain == EVENT_DOMAIN and existing.unique_id.startswith(prefix)
+        }
+        for old, new in renamed(registered, sources).items():
+            registry.async_update_entity(registered[old], new_unique_id=f"{prefix}{new}")
+            entity = known.pop(old, None)
+            if entity is not None:
+                known[new] = entity
+                entity.async_become(f"{prefix}{new}", sources[new])
 
     @callback
     def _follow() -> None:
         if not feed.answered:
             return
         sources = feed.sources
+        _carry_over(sources)
         # One that is no longer named is gone, and its entity has nothing to
-        # fire again. First, so that the entity id is free for its successor:
-        # a machine whose series is renamed has another id.
+        # fire again. First, so that the entity id is free for a successor.
         for existing in er.async_entries_for_config_entry(registry, entry.entry_id):
             if existing.domain != EVENT_DOMAIN or not existing.unique_id.startswith(prefix):
                 continue
             source_id = existing.unique_id[len(prefix) :]
             if source_id not in sources:
-                known.discard(source_id)
+                known.pop(source_id, None)
                 registry.async_remove(existing.entity_id)
         new = [_entity(source) for key, source in sorted(sources.items()) if key not in known]
         if new:
@@ -99,6 +119,7 @@ async def async_setup_entry(
     # Those of an earlier run come back at once, with the last event each
     # fired, rather than when the API has answered.
     saved = await feed.async_load()
+    _carry_over(saved)
     async_add_entities([_entity(source) for _, source in sorted(saved.items())])
     entry.async_on_unload(feed.async_add_listener(_follow))
     # In the background: setup, and with it the readings, waits for nothing here.
@@ -121,6 +142,7 @@ class RunEventEntity(CoordinatorEntity[FinishedRuns], EventEntity):
     def __init__(self, feed: FinishedRuns, unique_id: str, source: Source) -> None:
         super().__init__(feed)
         self._source_id = source.source_id
+        self._unsubscribe: CALLBACK_TYPE | None = None
         self._attr_unique_id = unique_id
         self._attr_event_types = list(EVENT_TYPES)
         self._attr_translation_placeholders = {"name": source.name}
@@ -131,7 +153,23 @@ class RunEventEntity(CoordinatorEntity[FinishedRuns], EventEntity):
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         # What was said before the entity was there comes now.
-        self.async_on_remove(self.coordinator.async_subscribe(self._source_id, self._fire))
+        self._unsubscribe = self.coordinator.async_subscribe(self._source_id, self._fire)
+        self.async_on_remove(self._leave)
+
+    @callback
+    def _leave(self) -> None:
+        if self._unsubscribe is not None:
+            self._unsubscribe()
+            self._unsubscribe = None
+
+    @callback
+    def async_become(self, unique_id: str, source: Source) -> None:
+        """Go on as the entity of the same machine under the id it has now."""
+        self._attr_unique_id = unique_id
+        self._source_id = source.source_id
+        if self._unsubscribe is not None:
+            self._unsubscribe()
+            self._unsubscribe = self.coordinator.async_subscribe(self._source_id, self._fire)
 
     @callback
     def _fire(self, event: RunEvent) -> None:

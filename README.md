@@ -715,7 +715,7 @@ and *Run finished*.
 | `duration` | Its length in seconds |
 | `energy_kwh` | What it used, in kWh. Left out when Tag Historian does not know: the series is not in W, kW or MW, or it was silent or away during the run |
 | `end_clear` | `false` when the end was not seen as such: it seems to have finished |
-| `run_id` | The run's id in Tag Historian. `replaces` is there too when a revised run takes the place of one fired under another id |
+| `run_id` | The run's id in Tag Historian. `replaces` is there too when a revised run takes the place of one, or of a part of one, fired under another id |
 
 How soon, and how sure:
 
@@ -741,8 +741,10 @@ How soon, and how sure:
 - **What it costs.** One small question every five minutes - every half hour
   while there is no load and no machine - and none of your readings
   allowance. While nothing has changed the answer is empty.
-- A load renamed in Tag Historian keeps its entity id. Delete the load or the
-  machine there, and its entity goes.
+- A load renamed in Tag Historian keeps its entity id. So does a machine whose
+  power series is renamed, or continued by the series of a new plug
+  ([When you replace a device](#when-you-replace-a-device)). Delete the load or
+  the machine there, and its entity goes.
 
 ## Tell me when the freezer is unusually warm
 

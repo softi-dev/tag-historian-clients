@@ -275,6 +275,31 @@ def test_a_run_found_at_another_start_replaces_the_one_that_was_fired() -> None:
     assert (FINISHED, "c", None) in _compare(known, [_run("c", 0.9, 0.5)])[1]
 
 
+def test_a_fired_run_found_to_be_two_is_never_finished_again() -> None:
+    known = [_run("a", 2, 0.5, fired=True)]
+    keep, events = _compare(known, [_run("a", 2, 1.5), _run("b", 1.3, 0.5)])
+    assert events == [(REVISED, "a", None), (REVISED, "b", "a")]
+    assert _compare(keep.values(), [_run("a", 2, 1.5), _run("b", 1.3, 0.5)])[1] == []
+    # Both under new ids.
+    assert _compare(known, [_run("c", 1.9, 1.5), _run("b", 1.3, 0.5)])[1] == [(REVISED, "c", "a"), (REVISED, "b", "a")]
+    # Of one that was not news, neither part is.
+    assert _compare([_run("a", 2, 0.5)], [_run("a", 2, 1.5), _run("b", 1.3, 0.5)])[1] == []
+
+
+def test_what_is_left_of_a_run_from_before_the_answer_begins_is_not_another_run() -> None:
+    known = [_run("a", 49, 47.5, fired=True)]
+    keep, events = _compare(known, [_run("b", 47.9, 47.5)])
+    assert events == []
+    assert set(keep) == {"a"}
+
+
+def test_the_same_run_under_another_id_is_not_said() -> None:
+    known = [_run("a", 2, 1, fired=True)]
+    keep, events = _compare(known, [_run("b", 2, 1)])
+    assert events == []
+    assert keep["b"].fired
+
+
 def test_a_run_that_is_gone_is_withdrawn_once_and_only_where_the_answer_is_complete() -> None:
     known = [_run("a", 2, 1, fired=True)]
     keep, events = _compare(known, [])
@@ -436,6 +461,72 @@ async def test_a_renamed_load_keeps_its_entity_and_a_deleted_one_loses_it(
     assert registry.async_get(WASHER_ENTITY) is None
     await reload(hass, entry, client)
     assert hass.states.get(HEATER_ENTITY).name == "Runs: Boiler"
+
+
+LAUNDRY = "0c0c0c0c-0000-4000-8000-000000000006"
+
+
+def laundry() -> dict:
+    """The washer after its power series got another name: another id, and the one it had."""
+    return {
+        **washer("Laundry power"),
+        "id": LAUNDRY,
+        "tagName": "sensor.laundry_power",
+        "formerIds": [WASHER.upper()],
+    }
+
+
+@pytest.mark.parametrize("stopped_in_between", [False, True])
+async def test_a_machine_whose_series_is_renamed_keeps_its_entity_and_its_automation(
+    hass: HomeAssistant, freezer, hass_storage, stopped_in_between: bool
+) -> None:
+    told = await readme_automation(hass, README_SECTION)
+    entry, client = await set_up(hass, answer(sources=[washer()]))
+    await poll(hass, freezer, client, answer(ran(source_id=WASHER), sources=[washer()]))
+    assert len(told) == 1
+    registry = er.async_get(hass)
+
+    # The same run, under the ids the new name gives.
+    same = ran(THIRD_RUN, source_id=LAUNDRY)
+    if stopped_in_between:
+        # The answer was saved, and Home Assistant stopped before the registry was changed.
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        saved = hass_storage[STORAGE_KEY_RUNS.format(entry_id=entry.entry_id)]["data"]
+        saved["sources"] = [laundry()]
+        saved["runs"] = [{**same, "fired": True}]
+        client.async_get_finished_runs.return_value = answer(same, sources=[laundry()])
+        with patch(CLIENT_PATH, return_value=client):
+            assert await hass.config_entries.async_setup(entry.entry_id)
+            await hass.async_block_till_done()
+    else:
+        await poll(hass, freezer, client, answer(same, sources=[laundry()]))
+
+    assert registry.async_get(WASHER_ENTITY).unique_id.endswith(LAUNDRY)
+    assert registry.async_get("event.laundry_power_run") is None
+    assert hass.states.get(WASHER_ENTITY).state != "unavailable"
+    assert len(told) == 1
+
+    done = second(source_id=LAUNDRY)
+    await poll(hass, freezer, client, answer(same, done, sources=[laundry()]))
+    assert len(told) == 2
+    await reload(hass, entry, client)
+    assert hass.states.get(WASHER_ENTITY).name == "Runs: Laundry power"
+    assert len(told) == 2
+
+
+async def test_the_readme_automation_tells_once_of_a_run_later_found_to_be_two(
+    hass: HomeAssistant, freezer
+) -> None:
+    told = await readme_automation(hass, README_SECTION)
+    _, client = await set_up(hass, answer(sources=[washer()]))
+    whole = ran(source_id=WASHER, endAt="2026-12-13T09:41:00Z")
+    await poll(hass, freezer, client, answer(whole, sources=[washer()]))
+    parts = (
+        ran(source_id=WASHER, endAt="2026-12-13T09:00:00Z"),
+        ran(OTHER_RUN, source_id=WASHER, startAt="2026-12-13T09:10:00Z", endAt="2026-12-13T09:41:00Z"),
+    )
+    await poll(hass, freezer, client, answer(*parts, sources=[washer()]))
+    assert len(told) == 1
 
 
 async def test_a_load_first_named_with_its_runs_gets_its_entity_and_fires_only_the_next(
