@@ -319,7 +319,7 @@
             "name": "Bedömd efter"
           },
           "held": {
-            "name": "Oförändrat sedan före timmen"
+            "name": "Värde kvar sedan tidigare"
           },
           "outdoor_temperature": {
             "name": "Utetemperatur"

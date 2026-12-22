@@ -319,7 +319,7 @@
             "name": "Beurteilt nach"
           },
           "held": {
-            "name": "Unverändert seit vor der Stunde"
+            "name": "Wert von vor der Stunde"
           },
           "outdoor_temperature": {
             "name": "Außentemperatur"
