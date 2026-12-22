@@ -328,7 +328,7 @@
       }
     },
     "event": {
-      "load_run": {
+      "run": {
         "name": "Läufe: {name}",
         "state_attributes": {
           "event_type": {
@@ -352,15 +352,6 @@
           },
           "energy_kwh": {
             "name": "Energie (kWh)"
-          },
-          "end_kind": {
-            "name": "Ende erkannt durch",
-            "state": {
-              "step": "Abfall passend zum Einschalten",
-              "ramp": "Leistung lief aus",
-              "floor": "Reihe fiel unter die Leistung des Verbrauchers",
-              "set": "Von einer Person gesetzt"
-            }
           },
           "end_clear": {
             "name": "Ende eindeutig"

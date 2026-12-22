@@ -328,7 +328,7 @@
       }
     },
     "event": {
-      "load_run": {
+      "run": {
         "name": "Runs: {name}",
         "state_attributes": {
           "event_type": {
@@ -352,15 +352,6 @@
           },
           "energy_kwh": {
             "name": "Energy (kWh)"
-          },
-          "end_kind": {
-            "name": "End found by",
-            "state": {
-              "step": "A fall matching its start",
-              "ramp": "Power ran down",
-              "floor": "The series fell below the load's draw",
-              "set": "Set by a person"
-            }
           },
           "end_clear": {
             "name": "End clear"

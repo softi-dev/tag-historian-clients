@@ -328,7 +328,7 @@
       }
     },
     "event": {
-      "load_run": {
+      "run": {
         "name": "Körningar: {name}",
         "state_attributes": {
           "event_type": {
@@ -352,15 +352,6 @@
           },
           "energy_kwh": {
             "name": "Energi (kWh)"
-          },
-          "end_kind": {
-            "name": "Slutet hittat genom",
-            "state": {
-              "step": "Ett fall som motsvarar starten",
-              "ramp": "Effekten klingade av",
-              "floor": "Serien föll under lastens effekt",
-              "set": "Satt av en person"
-            }
           },
           "end_clear": {
             "name": "Tydligt slut"

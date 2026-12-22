@@ -17,12 +17,15 @@ it has no proven range, or its latest hour could not be judged, and gets no
 state at all: an entry that cannot be read is left out, never repaired.
 
 NEVER IN THE WAY OF THE READINGS. The first read is a background task, so
-setup does not wait for it; a read that fails makes the next one later, up to
-an hour apart; and nothing here touches the forwarder or its queue.
+setup does not wait for it; while no Unusual sensor is enabled it is asked once
+an hour, which is only to learn which entities have one; a read that fails
+makes the next one later, up to an hour apart; and nothing here touches the
+forwarder or its queue.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -153,6 +156,7 @@ class UnusualCoordinator(DataUpdateCoordinator[dict[str, UnusualHour]]):
         hass: HomeAssistant,
         entry: ConfigEntry,
         client: TagHistorianClient,
+        shown: Callable[[], bool],
     ) -> None:
         super().__init__(
             hass,
@@ -165,6 +169,7 @@ class UnusualCoordinator(DataUpdateCoordinator[dict[str, UnusualHour]]):
             always_update=False,
         )
         self._client = client
+        self._shown = shown
         self._failures = 0
 
     async def _async_update_data(self) -> dict[str, UnusualHour]:
@@ -191,6 +196,10 @@ class UnusualCoordinator(DataUpdateCoordinator[dict[str, UnusualHour]]):
             return {}
 
         asked_for = _number(answer.get("pollSeconds")) or UNUSUAL_POLL_SECONDS
+        if not self._shown():
+            # Nobody looks: often enough to find an entity that has got a
+            # range. Enabling a sensor reloads the entry, which asks at once.
+            asked_for = UNUSUAL_SLOWEST_POLL_SECONDS
         self.update_interval = timedelta(
             seconds=min(max(asked_for, UNUSUAL_POLL_SECONDS), UNUSUAL_SLOWEST_POLL_SECONDS)
         )

@@ -13,11 +13,13 @@ import contextlib
 import json
 import sys
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 import pytest_socket
-from homeassistant.core import State
+import yaml
+from homeassistant.core import HomeAssistant, State
+from homeassistant.setup import async_setup_component
 
 from custom_components.tag_historian.api import (
     ImportAllowance,
@@ -154,8 +156,8 @@ def make_client(
     client = AsyncMock()
     # A Tag Historian without the endpoint (unusual.py): the tests of it say otherwise.
     client.async_get_unusual_now.return_value = None
-    # And without the feed of the loads' runs (runs.py): likewise.
-    client.async_get_run_feed.return_value = None
+    # And without the finished runs (runs.py): likewise.
+    client.async_get_finished_runs.return_value = None
     client.async_validate.return_value = STUB_ACCOUNT if account is None else account
     client.async_get_quota.return_value = STUB_QUOTA if quota is None else quota
     client.async_get_tag_names.return_value = set() if tags is None else tags
@@ -165,3 +167,24 @@ def make_client(
     client.async_rename_tag.return_value = LineageResult(LineageOutcome.DONE)
     client.async_merge_tags.return_value = LineageResult(LineageOutcome.DONE)
     return client
+
+
+async def readme_automation(hass: HomeAssistant, heading: str) -> list[dict]:
+    """Run the first automation under a heading of the README, exactly as it is written there.
+
+    Returns the list what it sends to the phone lands in.
+    """
+    readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
+    example = readme.split(heading, 1)[1].split("```yaml", 1)[1].split("```", 1)[0]
+    told: list[dict] = []
+
+    async def _tell(call) -> None:
+        told.append(dict(call.data))
+
+    hass.services.async_register("notify", "mobile_app_your_phone", _tell)
+    # Home Assistant copies its own blueprints into the configuration folder
+    # when automations are set up; the tests' folder is not theirs to write.
+    with patch("homeassistant.components.blueprint.models.DomainBlueprints.async_populate"):
+        assert await async_setup_component(hass, "automation", yaml.safe_load(example))
+        await hass.async_block_till_done()
+    return told

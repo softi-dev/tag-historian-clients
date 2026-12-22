@@ -1,0 +1,9 @@
+{
+  "entity": {
+    "event": {
+      "run": {
+        "default": "mdi:timer-check-outline"
+      }
+    }
+  }
+}

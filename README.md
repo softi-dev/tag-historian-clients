@@ -646,8 +646,8 @@ Three things read the same in every language, on purpose:
 
 - **The names of the sensors it adds** (under *Sensors it adds* below). The
   dialogs and this page point at them by name, and their entity ids do not
-  depend on the language. The Unusual binary sensors and the loads' event
-  entities are named in your language; their entity ids are the same in
+  depend on the language. The Unusual binary sensors and the event
+  entities of runs are named in your language; their entity ids are the same in
   every one, and so are the event types and attributes an automation reads.
   What `sensor.tag_historian_history_import` reads - idle, running, finished,
   stopped - is translated where Home Assistant shows it; its state, which an
@@ -662,166 +662,152 @@ by the integration and not by your browser. Those are in the language Home
 Assistant itself is set to, under **Settings → System → General**, which on
 most installs is the same as yours.
 
-## Unusual hours, as binary sensors
+## Tell me when the washing machine is done
 
-From version 2026.17.0. Tag Historian learns what is normal for each series
-from the series' own history: what its hours usually are at that hour of the
-day, on that kind of day, at that time of year - or, where its own history
-shows that judges better, at that outdoor temperature or on that day of the
-week. Once a series has a range learned from 13 months of history or more that
-has held on its own past, Tag Historian judges every finished hour against it,
-and the integration shows the newest one as a binary sensor of the entity:
+From version 2026.17.0. Tag Historian finds the runs of what you have told it
+about, and the integration gives each an event entity. When a run has
+finished, the entity fires `run_finished`, with how long the run was and what
+it used. Two things have runs:
 
-| Entity | What it is |
+| In Tag Historian | For | Its entity here |
+|---|---|---|
+| **A machine**: a power series with *running above* so many watts | An appliance with a smart plug of its own - a washing machine, a dishwasher. Its whole programme is one run | From the power sensor: `event.washing_machine_power_run` for `sensor.washing_machine_power` |
+| **A load**: a step in a power series, on the Loads page | An appliance found in the whole house's power - a water heater, a car charger, a heat pump's compressor | From the load's name: `event.water_heater_run` for *Water heater* |
+
+A washing machine heats, turns and rests, so in the house's power it is only
+its heating that is found. Give it a plug and make it a machine: on Tag
+Historian's Tags page, open the plug's power series, have its runs counted
+when it is above for example 10 W, and set the machine's shortest stop to
+longer than the pauses in a programme. The entity is here within half an hour, or at once when you
+reload the integration.
+
+Then the automation, with your own entity and your own phone:
+
+```yaml
+automation:
+  - alias: "The washing machine is done"
+    triggers:
+      - trigger: state
+        entity_id: event.washing_machine_power_run
+        not_from: "unavailable"
+    conditions:
+      - "{{ trigger.to_state.attributes.event_type == 'run_finished' }}"
+    actions:
+      - action: notify.mobile_app_your_phone
+        data:
+          title: "The washing machine is done"
+          message: >-
+            It ran for {{ (trigger.to_state.attributes.duration / 60) | round }} min
+            {%- if trigger.to_state.attributes.energy_kwh is defined %}
+            and used {{ trigger.to_state.attributes.energy_kwh | round(2) }} kWh
+            {%- endif %}.
+```
+
+`not_from: "unavailable"` leaves out the entity coming back after a restart,
+which is no new run. On a Home Assistant whose automation editor has the
+trigger **Event received**, that does the same without YAML: choose the entity
+and *Run finished*.
+
+| Attribute | What it says |
 |---|---|
-| `binary_sensor.<entity>_unusual` | **On** (Problem) while the latest finished hour was outside its limits, **off** (OK) while it was inside. For `sensor.house_power` it is `binary_sensor.house_power_unusual`, named *Unusual: House power* |
+| `event_type` | `run_finished`, `run_revised` or `run_withdrawn` (below) |
+| `start`, `end` | When the run started and ended, in UTC |
+| `duration` | Its length in seconds |
+| `energy_kwh` | What it used, in kWh. Left out when Tag Historian does not know: the series is not in W, kW or MW, or it was silent or away during the run |
+| `end_clear` | `false` when the end was not seen as such: it seems to have finished |
+| `run_id` | The run's id in Tag Historian. `replaces` is there too when a revised run takes the place of one fired under another id |
+
+How soon, and how sure:
+
+- **A machine**: when it has stood still for its shortest stop, plus up to
+  about ten minutes.
+- **A load with an alert that is on** in Tag Historian, such as *when it
+  finishes a run*: usually within ten minutes of the end.
+- **Any other load**: after the hour the run ended in, so some minutes to
+  more than an hour later. Turn an alert on for the load to have it sooner.
+- **Once.** A run is fired once, across restarts. The integration writes down
+  that it is fired before it fires it: a Home Assistant that stops in that
+  instant has lost the event rather than fired it twice. A run that ended more
+  than six hours before it is first seen is not fired, nor is anything from
+  before the integration first saw the load or the machine.
+- **A run can be found otherwise later**, when readings arrive late or you
+  change it on the Loads page. `run_revised` then says what holds now, and
+  `run_withdrawn` that it is no run any more. An automation that asks for
+  `run_finished`, as the one above, sees neither.
+- **Each run by itself.** A load that switches on and off through a heating
+  period fires every time. A run that ended only because its readings stopped
+  is not fired, and neither is a machine that is only on or off, without a
+  power. At most 20 machines get an entity.
+- **What it costs.** One small question every five minutes - every half hour
+  while there is no load and no machine - and none of your readings
+  allowance. While nothing has changed the answer is empty.
+- A load renamed in Tag Historian keeps its entity id. Delete the load or the
+  machine there, and its entity goes.
+
+## Tell me when the freezer is unusually warm
+
+From version 2026.17.0. When Tag Historian has about 13 months of a series, it
+learns what is normal for it - at that hour of the day, that kind of day, that
+time of year or that outdoor temperature - and tries that on the series' own
+past. Where it holds, every finished hour is judged against it, and the
+integration has a binary sensor of the entity: **on** (Problem) while the
+latest finished hour was outside its limits, **off** (OK) while it was inside.
+You set no threshold.
+
+**The sensors are off until you want one**, since a large home can have over a
+hundred. Under **Settings → Devices & services → Tag Historian → entities**,
+look for *Unusual: Freezer temperature*, among the disabled ones, and enable
+it; Home Assistant has it running within a minute. If it is not in the list,
+Tag Historian has no range for the entity yet.
+
+```yaml
+automation:
+  - alias: "The freezer is unusually warm"
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.freezer_temperature_unusual
+        to: "on"
+    conditions:
+      - "{{ trigger.to_state.attributes.side == 'above' }}"
+    actions:
+      - action: notify.mobile_app_your_phone
+        data:
+          title: "The freezer is unusually warm"
+          message: >-
+            {{ trigger.to_state.attributes.value | round(1) }} {{ trigger.to_state.attributes.unit }}
+            last hour. Normal then is
+            {{ trigger.to_state.attributes.normal_low | round(1) }} to
+            {{ trigger.to_state.attributes.normal_high | round(1) }}.
+```
+
+**This is not a safety alarm.** It is about an hour that is over, some ten to
+twenty minutes after it ended. For food that must not thaw, keep an automation
+of your own on the temperature itself as well.
 
 | Attribute | What it says |
 |---|---|
 | `value`, `unit` | What was judged: the hour's average, or for a meter what it added in the hour |
-| `low`, `high` | The limits: an hour below `low` or above `high` is unusual. They are the normal range widened by the sensitivity of the series' Unusual alert in Tag Historian - a whole width of the range unless you changed it there, and the range is never taken as narrower than the smallest change the series makes |
+| `side` | `above` or `below` for an unusual hour, otherwise empty |
+| `low`, `high` | The limits: an hour below `low` or above `high` is unusual. They are the normal range widened by the sensitivity of the series' Unusual alert in Tag Historian |
 | `normal_low`, `normal_high` | The normal range itself: eight in ten such hours lay between them |
 | `hour`, `hour_end` | The hour that was judged, in UTC |
-| `side` | `above` or `below` for an unusual hour, otherwise empty |
-| `reasons` | What chose the limits for this hour, and only what did: `time_of_day` always, `day_type` (weekday, or weekend and holiday) or `day_of_week`, and `season` or `weather` |
-| `outdoor_temperature` | For an hour judged by the weather: the outdoor temperature, in °C, that chose its limits. Not there otherwise |
+| `reasons` | What chose the limits: `time_of_day` always, `day_type` or `day_of_week`, and `season` or `weather` |
+| `outdoor_temperature` | For an hour judged by the weather: the outdoor temperature, in °C, that chose its limits |
 | `held` | `true` when the entity reported nothing in the hour and was judged at the value it held |
 
-```yaml
-automation:
-  - alias: "House power is unusual"
-    triggers:
-      - trigger: state
-        entity_id: binary_sensor.house_power_unusual
-        to: "on"
-    actions:
-      - action: persistent_notification.create
-        data:
-          message: >-
-            House power averaged {{ state_attr('binary_sensor.house_power_unusual', 'value') }} W
-            last hour; normal then is
-            {{ state_attr('binary_sensor.house_power_unusual', 'normal_low') }} to
-            {{ state_attr('binary_sensor.house_power_unusual', 'normal_high') }} W.
-```
-
-What it is, and is not:
-
-- **Only where there is something to say.** An entity gets the sensor the
-  first time Tag Historian has judged an hour of it, which takes the range
-  above; until then there is no sensor, and nothing to set up. Tag Historian
-  recognises the series by itself; you do not write a threshold.
-- **Never a guess.** When the latest hour was not judged, the sensor is
-  **unavailable**, not left at what it last said: an hour without enough
-  readings, an hour whose weather had not arrived for a range that needs it,
-  a Tag Historian that could not be reached, and a while after Tag Historian
-  itself restarts. The integration works nothing out; every number is Tag
-  Historian's.
+- **Never a guess.** When the latest hour was not judged the sensor is
+  **unavailable**, not left at what it last said: too few readings, weather
+  that had not arrived, a Tag Historian that could not be reached, or one that
+  has just restarted. Coming back to **on** runs the automation again.
 - **One hour, not the alert.** Tag Historian's own Unusual alert waits for
-  three such hours in a row before it tells you. The sensor says each hour as
-  it was, so an automation can decide for itself how long is long enough
-  (for instance with `for:` on the trigger).
-- **It follows the Unusual alert's settings.** Turn the alert off for a
-  series on Tag Historian's Alarms page, or for the account in Settings, and
-  the sensor goes unavailable from Tag Historian's next hourly check; change
-  its sensitivity there and `low` and `high` follow from the next hour
-  judged.
-- **When it changes.** Tag Historian judges an hour about ten minutes after
-  it ends, and the integration asks every ten minutes, so a new hour shows
-  some ten to twenty minutes past the hour. A read that fails is tried again
-  later and later, up to an hour apart, and never holds up the readings.
-- **The name is in your language, the entity id is not**: `_unusual` after
-  the entity's own id, whatever Home Assistant is set to. A sensor goes away
-  with its entity when you stop sending that entity.
-
-## When a load finishes a run, as events
-
-From version 2026.17.0. A *load* in Tag Historian is an appliance it
-recognises in a power series by the step the series makes when the appliance
-switches on - a water heater, a car charger, a heat pump's compressor. You
-define loads in Tag Historian, on its Loads page; it then finds each load's
-runs in the readings and stores them with their start, end and energy. The
-integration gives every load an event entity, and fires an event on it when
-Tag Historian has found that the load finished a run:
-
-| | |
-|---|---|
-| `event.<load>_run` | One for each load of the account. For a load named *Water heater* it is `event.water_heater_run`, named *Runs: Water heater*. Its state is when it last fired, as for every event entity in Home Assistant |
-| `event_type` | `run_finished`, `run_revised` or `run_withdrawn` (below) |
-| `start`, `end` | When the run started and ended |
-| `duration` | Its length in seconds |
-| `energy_kwh` | What it used, in kWh, for a series in W, kW or MW; left out for any other unit |
-| `end_kind` | How Tag Historian found the end: `step` (a fall matching the rise it started with), `ramp` (the power ran down), `floor` (the series fell below what the load draws) or `set` (somebody set it in Tag Historian). It is not why the appliance stopped, which Tag Historian does not know |
-| `end_clear` | `false` when the end was not seen as such and the run is a maybe: it seems to have finished |
-| `run_id` | The run's id in Tag Historian. `replaces` is there too when a revised run takes the place of one fired under another id |
-
-```yaml
-automation:
-  - alias: "The water heater has finished"
-    trigger:
-      - platform: state
-        entity_id: event.water_heater_run
-    condition:
-      - "{{ trigger.from_state is not none and trigger.to_state is not none }}"
-      - "{{ trigger.from_state.state != 'unavailable' }}"
-      - "{{ trigger.to_state.attributes.event_type == 'run_finished' }}"
-      - "{{ trigger.to_state.attributes.run_id != trigger.from_state.attributes.run_id }}"
-    action:
-      - service: notify.notify
-        data:
-          message: >
-            The water heater ran for
-            {{ (trigger.to_state.attributes.duration / 60) | round }} min
-            and used {{ trigger.to_state.attributes.energy_kwh }} kWh.
-```
-
-Write the trigger like that, with nothing but the entity: several runs of one
-load can arrive in the same answer, and a trigger with `to:` or `from:` can
-miss all but the first on a Home Assistant that gives them the same time.
-
-Keep all four conditions. A trigger on the entity alone also runs when
-nothing was fired: Home Assistant shows the entity coming back after a
-restart or a reload of the integration as a change of state, with the last
-event's attributes still on it, and likewise a change of its name. The first
-two conditions leave out the entity coming back, the third takes
-`run_finished` only, and the last takes it only when it is another run than
-the one the entity already showed.
-
-What it is, and is not:
-
-- **After the fact, not as it stops.** Tag Historian finds a run by going
-  through the readings once an hour, after the hour the run ended in. The
-  event comes some minutes to more than an hour after the appliance stopped.
-  For a message sooner than that, Tag Historian's own alert "when it
-  finishes a run" on the load is the quicker way: it is told within
-  minutes of the end.
-- **Once.** Tag Historian numbers what it says and the integration keeps the
-  number it has read to, across restarts, so a run is fired once. It saves
-  that number before it fires: a Home Assistant that stops in that instant
-  has lost the event rather than fired it twice. The first time it asks,
-  nothing from before is fired, and after Home Assistant has been off, only
-  runs that ended within the last day are. A read that fails changes nothing
-  on the entity: it keeps showing the last event until the next one.
-- **`run_revised` and `run_withdrawn`.** A run is found from readings, and a
-  later look at the same readings can find it otherwise. When a run that was
-  fired gets another start, end or energy, `run_revised` says what holds
-  now - with `replaces` when it has a new id because its start moved. When
-  it is no run any more - you removed it on the Loads page, or it was not
-  found again - `run_withdrawn` says so. Tag Historian follows a run for
-  seven days after it last said something of it. An automation that only
-  wants to know that the appliance is done can ignore both.
-- **Not every end is a finished run.** A run that ended only because its
-  readings stopped is never fired: the source may have gone quiet with the
-  appliance still on. Nor is a run first found more than a day after it
-  ended, such as when history is gone through again.
-- **One entity a load.** It is made when Tag Historian names the load and
-  keeps its entity id when the load is renamed there; its name follows the
-  load's, at the latest from the next restart. Delete the load in Tag
-  Historian and the entity goes the next time the integration asks.
-- **Never in the way of the readings.** The integration asks every five
-  minutes at the soonest; a read that fails is tried again later and later,
-  up to an hour apart.
-- **Loads, not machines.** A series marked as a machine in Tag Historian
-  has stops with reasons there; those are not fired here.
+  three such hours in a row. To wait here too, put `for:` on the trigger.
+- **It follows the Unusual alert's settings.** Turn that alert off for a
+  series on Tag Historian's Alarms page, or for the account, and the sensor is
+  unavailable from the next hourly check.
+- **What it costs.** One question every ten minutes while a sensor is enabled,
+  otherwise one an hour, and none of your readings allowance.
+- The entity id is the entity's own with `_unusual` after it, in every
+  language. A sensor goes away when you stop sending its entity.
 
 ## Sensors it adds
 

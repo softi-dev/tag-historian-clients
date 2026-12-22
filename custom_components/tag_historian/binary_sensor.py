@@ -12,6 +12,11 @@ whenever the answer does not have the tag - the hour could not be judged, the
 alert was turned off in Tag Historian, the API did not answer - the sensor is
 unavailable. It is never left at its last state, and never guessed.
 
+DISABLED UNTIL SOMEBODY WANTS IT. Every series with a year of history can get
+one, which on a large install is over a hundred at once: they are listed among
+the integration's entities, by name, and Home Assistant creates, records and
+shows only those that are enabled there.
+
 THE ENTITY ID is the source's with ``_unusual`` after it
 (``binary_sensor.house_power_unusual``), in every language: automations point
 at it. The name is translated where it is shown.
@@ -86,7 +91,9 @@ async def async_setup_entry(
     if not selected:
         return
 
-    coordinator = UnusualCoordinator(hass, entry, entry.runtime_data.client)
+    coordinator = UnusualCoordinator(
+        hass, entry, entry.runtime_data.client, lambda: any_shown(registry, entry.entry_id)
+    )
     known: set[str] = set()
 
     def _sensor(source: str) -> UnusualSensor:
@@ -117,6 +124,17 @@ async def async_setup_entry(
     )
 
 
+def any_shown(registry: er.EntityRegistry, entry_id: str) -> bool:
+    """Whether any Unusual sensor of the entry is enabled."""
+    prefix = f"{entry_id}{UNIQUE_ID_PART}"
+    return any(
+        existing.domain == BINARY_SENSOR_DOMAIN
+        and existing.unique_id.startswith(prefix)
+        and not existing.disabled
+        for existing in er.async_entries_for_config_entry(registry, entry_id)
+    )
+
+
 def source_name(hass: HomeAssistant, entity_id: str) -> str:
     """What Home Assistant calls the source: by its state, else by the registry, else its id."""
     state = hass.states.get(entity_id)
@@ -139,6 +157,7 @@ class UnusualSensor(CoordinatorEntity[UnusualCoordinator], BinarySensorEntity):
     """Whether one tag's latest finished hour was outside what is normal for it."""
 
     _attr_device_class = BinarySensorDeviceClass.PROBLEM
+    _attr_entity_registry_enabled_default = False
     _attr_has_entity_name = True
     _attr_translation_key = "unusual"
 

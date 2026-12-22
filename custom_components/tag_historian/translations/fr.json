@@ -328,7 +328,7 @@
       }
     },
     "event": {
-      "load_run": {
+      "run": {
         "name": "Cycles : {name}",
         "state_attributes": {
           "event_type": {
@@ -352,15 +352,6 @@
           },
           "energy_kwh": {
             "name": "Énergie (kWh)"
-          },
-          "end_kind": {
-            "name": "Fin détectée par",
-            "state": {
-              "step": "Une baisse égale à la hausse du départ",
-              "ramp": "La puissance a décru",
-              "floor": "La série est passée sous la puissance de l’appareil",
-              "set": "Fixée par une personne"
-            }
           },
           "end_clear": {
             "name": "Fin nette"

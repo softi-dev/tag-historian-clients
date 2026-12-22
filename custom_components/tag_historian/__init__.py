@@ -20,10 +20,10 @@ Five loops share one HTTP client:
               binary_sensor platform and never waited for: how each tag's
               latest finished hour lay against its normal range, shown as
               a binary sensor per entity (see unusual.py, binary_sensor.py)
-    runs    - a five-minute poll of GET /api/loads/runs/feed, started by the
-              event platform and never waited for: the runs Tag Historian
-              found of the account's loads, each fired once as an event on
-              the load's event entity (see runs.py, event.py)
+    runs    - a five-minute poll of GET /api/runs/finished, started by the
+              event platform and never waited for: the runs that finished of
+              the account's loads and power machines, each fired once as an
+              event on an entity of its own (see runs.py, event.py)
 
 and one listener, for the whole integration rather than any one entry: the
 entity registry, so an entity renamed in Home Assistant is followed rather than
@@ -622,8 +622,8 @@ async def async_remove_entry(
     An issue whose config entry no longer exists cannot be fixed and cannot be
     dismissed by fixing it, so removing the entry has to remove them too. The
     saved buffer and import progress belong to an account that is no longer
-    set up here; a re-added account must not send them. Where the feed of the
-    loads' runs was read to goes too: a re-added account starts from now.
+    set up here; a re-added account must not send them. Which
+    finished runs were fired goes too: a re-added account starts from now.
     """
     async_clear_write_issues(hass, entry)
     async_clear_renamed_issues(hass, entry)

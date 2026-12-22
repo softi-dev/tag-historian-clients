@@ -16,6 +16,7 @@ testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 addopts = "-q"
+markers = ["as_installed: the Unusual sensors as an update leaves them, disabled"]
 
 [tool.ruff]
 target-version = "py313"

@@ -43,13 +43,29 @@ from custom_components.tag_historian.unusual import (
     parse_hour,
 )
 
-from .conftest import make_client
+from .conftest import make_client, readme_automation
 
 CLIENT_PATH = "custom_components.tag_historian.TagHistorianClient"
 NOW_URL = "https://api.taghistorian.com/api/alerts/unusual/now?skip=0&take=1000"
 
 POWER = "sensor.house_power"
 ROOM = "sensor.living_room"
+
+
+@pytest.fixture(autouse=True)
+def enabled(request):
+    """The sensors as somebody enabled them, but for the tests of what they are before that."""
+    if "as_installed" in request.keywords:
+        yield
+        return
+    with (
+        patch(
+            "custom_components.tag_historian.binary_sensor.UnusualSensor._attr_entity_registry_enabled_default",
+            True,
+        ),
+        patch("custom_components.tag_historian.binary_sensor.any_shown", return_value=True),
+    ):
+        yield
 
 
 def judged(tag: str = POWER, **changes) -> dict:
@@ -375,6 +391,89 @@ async def test_an_account_that_sends_nothing_asks_nothing(hass: HomeAssistant, f
     await poll_again(hass, freezer)
 
     client.async_get_unusual_now.assert_not_awaited()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+# ---- Until somebody wants one -----------------------------------------------------
+
+
+@pytest.mark.as_installed
+async def test_a_hundred_and_forty_series_with_a_range_are_listed_disabled_and_asked_for_once_an_hour(
+    hass: HomeAssistant, freezer
+) -> None:
+    """The update must not put a hundred sensors on anybody's dashboard."""
+    entities = [f"sensor.room_{n}" for n in range(140)]
+    entry = make_entry(hass, entities)
+    client = make_client()
+    client.async_get_unusual_now.return_value = answer(*(judged(tag) for tag in entities))
+
+    await set_up(hass, entry, client)
+
+    assert hass.states.async_entity_ids("binary_sensor") == []
+    registry = er.async_get(hass)
+    listed = [
+        e
+        for e in er.async_entries_for_config_entry(registry, entry.entry_id)
+        if e.domain == "binary_sensor"
+    ]
+    assert len(listed) == 140
+    assert {e.disabled_by for e in listed} == {er.RegistryEntryDisabler.INTEGRATION}
+    await poll_again(hass, freezer, 3000)
+    assert client.async_get_unusual_now.await_count == 1
+    await poll_again(hass, freezer, 600)
+    assert client.async_get_unusual_now.await_count == 2
+
+    # One is enabled: Home Assistant itself reloads the entry half a minute
+    # later, and it alone is there.
+    with patch(CLIENT_PATH, return_value=client):
+        registry.async_update_entity("binary_sensor.room_7_unusual", disabled_by=None)
+        await hass.async_block_till_done()
+        await poll_again(hass, freezer, 31)
+        await hass.async_block_till_done(wait_background_tasks=True)
+    assert hass.states.async_entity_ids("binary_sensor") == ["binary_sensor.room_7_unusual"]
+    assert hass.states.get("binary_sensor.room_7_unusual").state == "on"
+    assert client.async_get_unusual_now.await_count == 3
+    await poll_again(hass, freezer)
+    assert client.async_get_unusual_now.await_count == 4, "somebody looks: every ten minutes"
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+# ---- The README's automation --------------------------------------------------------
+
+
+async def test_the_readme_automation_tells_of_a_freezer_that_is_unusually_warm_and_not_of_a_cold_one(
+    hass: HomeAssistant, freezer
+) -> None:
+    source = "sensor.freezer_temperature"
+    warm = judged(
+        source, value=-11.26, low=-22.0, high=-14.0, normalLow=-19.52, normalHigh=-17.0, units="°C"
+    )
+    normal = judged(source, unusual=False, side=None, value=-18.0)
+    cold = judged(source, side="below", value=-30.0)
+    entry = make_entry(hass, [source])
+    client = make_client()
+    client.async_get_unusual_now.return_value = answer(normal)
+    await set_up(hass, entry, client)
+    told = await readme_automation(hass, "## Tell me when the freezer is unusually warm")
+
+    client.async_get_unusual_now.return_value = answer(cold)
+    await poll_again(hass, freezer)
+    assert told == []
+    client.async_get_unusual_now.return_value = answer(normal)
+    await poll_again(hass, freezer)
+    client.async_get_unusual_now.return_value = answer(warm)
+    await poll_again(hass, freezer)
+    await poll_again(hass, freezer)
+
+    assert told == [
+        {
+            "title": "The freezer is unusually warm",
+            "message": "-11.3 °C last hour. Normal then is -19.5 to -17.0.",
+        }
+    ]
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
 

@@ -437,9 +437,14 @@ class QuotaSnapshot:
 # is the most the endpoint gives, and where asking for more pages stops.
 UNUSUAL_PAGE = 1000
 UNUSUAL_MOST_TAGS = 20 * UNUSUAL_PAGE
-# The most events of the loads' runs asked for in one answer (runs.py): the
-# API's own most. An answer that says there is more is followed by another.
-RUN_FEED_PAGE = 200
+
+
+@dataclass(frozen=True)
+class FinishedRunsAnswer:
+    """An answer of ``GET /api/runs/finished``: no body when nothing has changed."""
+
+    body: dict[str, Any] | None
+    etag: str | None
 
 
 class TagHistorianClient:
@@ -615,37 +620,39 @@ class TagHistorianClient:
             raise TagHistorianConnectionError(f"{path} answered something else than its list")
         return answer
 
-    async def async_get_run_feed(self, cursor: str | None) -> dict[str, Any] | None:
-        """What Tag Historian said of the loads' runs since ``cursor`` (runs.py).
+    async def async_get_finished_runs(self, etag: str | None) -> FinishedRunsAnswer | None:
+        """The runs that finished in the last two days (runs.py).
 
-        ``GET /api/loads/runs/feed``: the account's loads, and for each run
-        one of them finished since the cursor, an event - with later ones
-        when the run was revised or withdrawn. Without a cursor the answer
-        holds no event and the cursor to start from. Any key that reads
-        measurements may ask - the Write key this integration sends with
-        included.
+        ``GET /api/runs/finished``: the account's loads and power machines, and
+        each finished run of theirs. ``etag`` is the one of the answer before;
+        while nothing has changed the API then answers without a body. Any key
+        that reads measurements may ask - the Write key this integration sends
+        with included.
 
         None from a Tag Historian that does not have the endpoint (a 404):
         nothing is wrong, there is just nothing to show.
         """
-        path = "/api/loads/runs/feed"
-        query = {"limit": RUN_FEED_PAGE}
-        if cursor:
-            query["cursor"] = cursor
+        path = "/api/runs/finished"
+        headers = self._headers()
+        if etag:
+            headers = {**headers, "If-None-Match": etag}
         try:
             async with self._session.get(
-                self._base.join(URL(path)).update_query(query),
-                headers=self._headers(),
+                self._base.join(URL(path)),
+                headers=headers,
                 timeout=aiohttp.ClientTimeout(
                     total=self._answer_within, connect=HTTP_TIMEOUT_SECONDS
                 ),
             ) as response:
+                if response.status == 304 and etag:
+                    return FinishedRunsAnswer(None, etag)
                 if response.status == 404:
                     return None
                 if response.status == 401:
                     raise TagHistorianAuthError(path)
-                if response.status >= 400:
+                if response.status >= 300:
                     raise TagHistorianConnectionError(f"{path} answered {response.status}")
+                new_etag = response.headers.get("ETag")
                 try:
                     answer = await response.json()
                 except (aiohttp.ContentTypeError, ValueError) as err:
@@ -656,13 +663,11 @@ class TagHistorianClient:
             raise TagHistorianConnectionError(_no_answer(err, self._answer_within)) from err
         if (
             not isinstance(answer, dict)
-            or not isinstance(answer.get("cursor"), str)
-            or not answer["cursor"]
-            or not isinstance(answer.get("loads"), list)
-            or not isinstance(answer.get("events"), list)
+            or not isinstance(answer.get("sources"), list)
+            or not isinstance(answer.get("runs"), list)
         ):
-            raise TagHistorianConnectionError(f"{path} answered something else than its feed")
-        return answer
+            raise TagHistorianConnectionError(f"{path} answered something else than its list")
+        return FinishedRunsAnswer(answer, new_etag)
 
     async def async_get_tag_names(self) -> set[str]:
         """Names that already exist on the account: its tags and their former names.

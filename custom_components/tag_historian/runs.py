@@ -1,41 +1,44 @@
-"""The runs Tag Historian found of the account's loads, read back as events.
+"""The runs Tag Historian found on the account, read back as events.
 
-A load is an appliance Tag Historian recognises in a power series by the step
-it makes when it switches on: a water heater, a car charger, a heat pump's
-compressor. Each time one has run, Tag Historian stores the run - when it
-started and ended, and what it used.
+Two kinds of thing have runs. A LOAD is an appliance Tag Historian recognises
+in a power series by the step it makes when it switches on: a water heater, a
+car charger, a heat pump's compressor. A MACHINE counted above a power is one
+that has a power series of its own: a washing machine on a smart plug, whose
+whole programme is one run.
 
-``GET /api/loads/runs/feed`` is those runs as a feed: the account's loads, and
-what was said of their runs since a cursor. This module reads it, a fifth loop
-beside the push, the quota poll, the import and the unusual hours
-(__init__.py), and event.py fires each entry on the load's event entity.
+``GET /api/runs/finished`` is the loads and machines there are, and every run
+of theirs that finished in the last two days. This module reads it, a fifth
+loop beside the push, the quota poll, the import and the unusual hours
+(__init__.py), and event.py fires what is new on the event entity of each.
 
-NOTHING IS WORKED OUT HERE. Which runs there are, when one is said and what
-is said of it all come from the feed. A run is found after the fact: Tag
-Historian stores it after the hour it ended in, so "finished" arrives some
-minutes to more than an hour after the appliance stopped. Should Tag
-Historian later store the run otherwise, the feed says "revised"; should it
-no longer be a run, "withdrawn". An entry that cannot be read is left out,
-never repaired.
+THE API KEEPS NOTHING OF WHAT WAS SAID, so this does. It keeps the runs of
+the last answer, and which of them were fired; ``compare`` says what an answer
+adds to that. A run not seen before is "finished", once, when it ended within
+the last six hours. One that was fired and is now otherwise is "revised"; one
+that was fired and is no run any more is "withdrawn" - and that is only said
+where the answer says it is complete (``completeTo``), since Tag Historian
+goes through its readings in steps. Nothing is worked out of the run itself:
+its times and its energy are the API's, and an entry that cannot be read is
+left out.
 
-A RUN IS FIRED ONCE. Tag Historian numbers what it says, and the cursor is the
-last number taken. It is saved, with the loads, before the events of an answer
-are fired: a Home Assistant that stops in between has lost those events rather
-than fired them twice after the restart. So has one that is reloaded or
-restarted while events wait for a read that failed halfway to be made again. The first read of all has no cursor
-and is answered with none of what came before - nothing from before the
-integration asked is fired.
+A RUN IS FIRED ONCE. What was compared is saved before anything is fired: a
+Home Assistant that stops in between has lost those events rather than fired
+them twice after the restart. The first answer of all fires nothing, and so
+does the first that names a load: what it did before is not news.
 
 NEVER IN THE WAY OF THE READINGS. The first read is a background task, so
-setup does not wait for it; the feed is asked every five minutes at the
-soonest; a read that fails makes the next one later, up to an hour apart; and
-nothing here touches the forwarder or its queue.
+setup does not wait for it; the runs are asked for every five minutes at the
+soonest, and every half hour while there is no load and no machine; an answer
+that has not changed comes without a body (``ETag``); a read that fails makes
+the next one later, up to an hour apart; and nothing here touches the
+forwarder or its queue.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
+import asyncio
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -49,69 +52,82 @@ from homeassistant.util import dt as dt_util
 from .api import TagHistorianClient, TagHistorianError
 from .const import DOMAIN, LOGGER
 
-# A run is stored by Tag Historian's hourly pass, so asking sooner brings
-# nothing sooner. Five minutes is the soonest it is worth asking, and the API
-# says the same (pollSeconds); an answer that asks for longer is given longer,
-# up to the hour.
+# Five minutes is the soonest it is worth asking, and the API says the same
+# (pollSeconds); an answer that asks for longer is given longer, up to the
+# hour. An account with nothing that runs is asked every half hour.
 RUNS_POLL_SECONDS = 300
+RUNS_IDLE_POLL_SECONDS = 1800
 RUNS_SLOWEST_POLL_SECONDS = 3600
 
-# An answer that says there is more is followed by another at once, this many
-# times at most: the rest waits for the next poll.
-RUNS_MOST_PAGES = 5
+# A run that ended longer ago than this when it is first seen is not fired:
+# "the washing machine is done" half a day late is not an event. Long enough
+# for the hourly pass that stores a load's runs to miss a few hours.
+FIRED_WITHIN = timedelta(hours=6)
 
-# What waits for a load whose entity is not there yet (a load first named in
-# the same answer as its run), at most.
+# What makes a run another than was fired: an edge moved by more than a
+# minute, or its energy by more than a hundredth and ten watt-hours.
+MOVED_BY = timedelta(minutes=1)
+ENERGY_SHARE = 0.01
+ENERGY_LEAST_KWH = 0.01
+
+# What waits for an entity that is not there yet after a restart, at most.
 RUNS_MOST_WAITING = 20
 
-# The feed's words for what it says of a run, and the event types they are.
-EVENT_TYPES = {
-    "finished": "run_finished",
-    "revised": "run_revised",
-    "withdrawn": "run_withdrawn",
-}
-END_KINDS = ("step", "ramp", "floor", "set")
+FINISHED = "run_finished"
+REVISED = "run_revised"
+WITHDRAWN = "run_withdrawn"
+EVENT_TYPES = (FINISHED, REVISED, WITHDRAWN)
+
+LOAD = "load"
+MACHINE = "machine"
 
 
 @dataclass(frozen=True)
-class Load:
-    """One load of the account, as the feed names it."""
+class Source:
+    """A load or a machine of the account."""
 
-    load_id: str
+    source_id: str
+    kind: str
     name: str
-    tag: str | None = None
-    unit: str | None = None
+    tag: str
+    complete_to: datetime | None = None
+
+
+@dataclass(frozen=True)
+class Run:
+    """One finished run, and what was said of it here."""
+
+    run_id: str
+    source_id: str
+    start: datetime
+    end: datetime
+    energy_kwh: float | None
+    end_clear: bool
+    # True once an event was fired of it, and gone once that said withdrawn.
+    fired: bool = False
+    gone: bool = False
 
 
 @dataclass(frozen=True)
 class RunEvent:
-    """One thing Tag Historian said of a run."""
+    """One event to fire."""
 
     event_type: str
-    load_id: str
-    run_id: str
-    start: datetime
-    end: datetime
-    duration: float
-    energy_kwh: float | None
-    end_kind: str | None
-    end_clear: bool | None
-    replaces: str | None
+    run: Run
+    replaces: str | None = None
 
     def attributes(self) -> dict[str, Any]:
         """The event's attributes, as the entity shows them."""
+        run = self.run
         attributes: dict[str, Any] = {
-            "run_id": self.run_id,
-            "start": self.start.isoformat(),
-            "end": self.end.isoformat(),
-            "duration": self.duration,
+            "run_id": run.run_id,
+            "start": run.start.isoformat(),
+            "end": run.end.isoformat(),
+            "duration": round((run.end - run.start).total_seconds()),
+            "end_clear": run.end_clear,
         }
-        if self.energy_kwh is not None:
-            attributes["energy_kwh"] = self.energy_kwh
-        if self.end_kind is not None:
-            attributes["end_kind"] = self.end_kind
-        if self.end_clear is not None:
-            attributes["end_clear"] = self.end_clear
+        if run.energy_kwh is not None:
+            attributes["energy_kwh"] = run.energy_kwh
         if self.replaces is not None:
             attributes["replaces"] = self.replaces
         return attributes
@@ -136,63 +152,136 @@ def _time(value: Any) -> datetime | None:
 
 
 def _text(value: Any) -> str | None:
-    return value if isinstance(value, str) and value else None
+    return value.strip() if isinstance(value, str) and value.strip() else None
 
 
-def parse_load(raw: Any) -> Load | None:
-    """One load of the answer, or None when it has no id or no name."""
+def parse_source(raw: Any) -> Source | None:
+    """One load or machine of the answer, or None when it cannot be told which it is."""
     if not isinstance(raw, dict):
         return None
-    load_id = _text(raw.get("loadId"))
+    source_id = _text(raw.get("id"))
     name = _text(raw.get("name"))
-    if load_id is None or name is None or not name.strip():
+    tag = _text(raw.get("tagName"))
+    kind = raw.get("kind")
+    if source_id is None or name is None or tag is None or kind not in (LOAD, MACHINE):
         return None
-    return Load(load_id.lower(), name.strip(), _text(raw.get("tagName")), _text(raw.get("units")))
+    return Source(source_id.lower(), kind, name, tag, _time(raw.get("completeTo")))
 
 
-def parse_event(raw: Any) -> RunEvent | None:
-    """One entry of the answer, or None when a part every event has cannot be read.
-
-    Which run, of which load, what is said of it, and when it started and
-    ended: all of those or nothing. The energy is left out when the load's
-    series is not in W, kW or MW, and so is how the end was found when the
-    answer has a word for it this version does not know.
-    """
+def parse_run(raw: Any) -> Run | None:
+    """One run of the answer, or None when a part every run has cannot be read."""
     if not isinstance(raw, dict):
         return None
-    event_type = EVENT_TYPES.get(raw.get("kind"))
-    load_id = _text(raw.get("loadId"))
-    run_id = _text(raw.get("runId"))
+    run_id = _text(raw.get("id"))
+    source_id = _text(raw.get("sourceId"))
     start = _time(raw.get("startAt"))
     end = _time(raw.get("endAt"))
-    if event_type is None or load_id is None or run_id is None or start is None or end is None:
+    if run_id is None or source_id is None or start is None or end is None or end < start:
         return None
-    if end < start:
-        return None
-    duration = _number(raw.get("durationSeconds"))
     energy = _number(raw.get("energyKwh"))
-    end_kind = raw.get("end")
-    end_clear = raw.get("endClear")
-    replaces = _text(raw.get("replaces"))
-    return RunEvent(
-        event_type=event_type,
-        load_id=load_id.lower(),
+    return Run(
         run_id=run_id.lower(),
+        source_id=source_id.lower(),
         start=start,
         end=end,
-        duration=duration if duration is not None and duration >= 0 else (end - start).total_seconds(),
         energy_kwh=energy if energy is not None and energy >= 0 else None,
-        end_kind=end_kind if end_kind in END_KINDS else None,
-        end_clear=end_clear if isinstance(end_clear, bool) else None,
-        replaces=replaces.lower() if replaces else None,
+        end_clear=raw.get("endClear") is not False,
+        fired=raw.get("fired") is True,
+        gone=raw.get("gone") is True,
     )
 
 
-class RunFeed(DataUpdateCoordinator[dict[str, Load]]):
-    """Five-minute poll of ``GET /api/loads/runs/feed``: {load id: the load}.
+def _otherwise(said: Run, now: Run) -> bool:
+    """Whether a run is another than was fired, by more than nobody would notice."""
+    if abs(said.start - now.start) > MOVED_BY or abs(said.end - now.end) > MOVED_BY:
+        return True
+    if said.energy_kwh is None or now.energy_kwh is None:
+        return False
+    off = abs(said.energy_kwh - now.energy_kwh)
+    return off > max(ENERGY_LEAST_KWH, ENERGY_SHARE * max(said.energy_kwh, now.energy_kwh))
 
-    The data is the loads; the events pass through to whoever subscribed for
-    their load (event.py), once each, when the read has succeeded.
+
+def compare(
+    known: Iterable[Run],
+    sources_before: Iterable[str],
+    sources: dict[str, Source],
+    listed: Iterable[Run],
+    complete_from: datetime,
+    now: datetime,
+) -> tuple[dict[str, Run], list[RunEvent]]:
+    """What to keep after an answer, and what to fire for it, oldest end first.
+
+    ``known`` is what the answers before left. A run missing from this one is
+    taken to be the run of the same load that overlaps it in time, when there
+    is one: found again at another start, it has another id. Otherwise it is
+    gone only where the answer is complete: it began after ``complete_from``
+    and ended before its source's ``complete_to``.
+    """
+    before = {run.run_id: run for run in known if run.source_id in sources}
+    old_sources = set(sources_before)
+    now_listed = {run.run_id: run for run in listed if run.source_id in sources}
+    missing = [run for run in before.values() if run.run_id not in now_listed]
+    replaced: set[str] = set()
+    keep: dict[str, Run] = {}
+    events: list[RunEvent] = []
+
+    for run in sorted(now_listed.values(), key=lambda r: (r.end, r.start, r.run_id)):
+        was = before.get(run.run_id)
+        if was is not None:
+            if was.fired and (was.gone or _otherwise(was, run)):
+                keep[run.run_id] = replace(run, fired=True)
+                events.append(RunEvent(REVISED, run))
+            else:
+                # As it was fired, so that small changes cannot add up unsaid.
+                keep[run.run_id] = was if was.fired else run
+            continue
+
+        other = next(
+            (
+                m
+                for m in missing
+                if m.source_id == run.source_id
+                and m.run_id not in replaced
+                and m.start < run.end
+                and run.start < m.end
+            ),
+            None,
+        )
+        if other is not None:
+            replaced.add(other.run_id)
+            keep[run.run_id] = replace(run, fired=other.fired)
+            if other.fired:
+                events.append(RunEvent(REVISED, run, replaces=other.run_id))
+            continue
+
+        news = run.source_id in old_sources and now - run.end <= FIRED_WITHIN
+        keep[run.run_id] = replace(run, fired=news)
+        if news:
+            events.append(RunEvent(FINISHED, run))
+
+    for run in missing:
+        if run.run_id in replaced or run.end <= complete_from:
+            continue
+        complete_to = sources[run.source_id].complete_to
+        if run.gone or complete_to is None or run.end >= complete_to or run.start < complete_from:
+            keep[run.run_id] = run
+        elif run.fired:
+            keep[run.run_id] = replace(run, gone=True)
+            events.append(RunEvent(WITHDRAWN, run))
+
+    return keep, events
+
+
+async def _next_moment() -> None:
+    """Let the clock move on: an event entity's state is its time, to the millisecond."""
+    await asyncio.sleep(0.002)
+
+
+class FinishedRuns(DataUpdateCoordinator[dict[str, Source]]):
+    """Five-minute poll of ``GET /api/runs/finished``: {id: the load or machine}.
+
+    The data is the sources; the events pass through to whoever subscribed
+    for theirs (event.py), once each, when the read has succeeded.
     """
 
     def __init__(
@@ -205,100 +294,110 @@ class RunFeed(DataUpdateCoordinator[dict[str, Load]]):
         super().__init__(
             hass,
             LOGGER,
-            name=f"{DOMAIN} load runs",
+            name=f"{DOMAIN} finished runs",
             config_entry=entry,
             update_interval=timedelta(seconds=RUNS_POLL_SECONDS),
-            # Every answer is told of, not only one whose loads changed: an
+            # Every answer is told of, not only one whose sources changed: an
             # answer's events are handed out when it is (async_hand_out).
             always_update=True,
         )
         self._client = client
         self._store = store
         self._failures = 0
-        self._cursor: str | None = None
+        self._etag: str | None = None
+        self._asked_for = float(RUNS_POLL_SECONDS)
         self._saved: dict[str, Any] | None = None
-        self._known: dict[str, Load] = {}
+        self._known: dict[str, Source] = {}
+        self._runs: dict[str, Run] = {}
         self._handlers: dict[str, Callable[[RunEvent], None]] = {}
         self._waiting: dict[str, list[RunEvent]] = {}
         self._taken: list[RunEvent] = []
-        # True once the feed itself has answered: only then is a load that is
+        # True once the API itself has answered: only then is a load that is
         # not named a load that is gone.
         self.answered = False
 
     @property
-    def loads(self) -> dict[str, Load]:
-        """The loads as last answered, or as saved while nothing has answered yet."""
+    def sources(self) -> dict[str, Source]:
+        """The sources as last answered, or as saved while nothing has answered yet."""
         return self.data if self.data is not None else self._known
 
-    async def async_load(self) -> dict[str, Load]:
-        """Read where the feed was read to, and the loads it named then."""
+    async def async_load(self) -> dict[str, Source]:
+        """Read what was kept: the sources, their runs, and which were fired."""
         saved = await self._store.async_load()
         if not isinstance(saved, dict):
             return {}
-        cursor = saved.get("cursor")
-        self._cursor = cursor if isinstance(cursor, str) and cursor else None
-        loads = saved.get("loads")
-        if isinstance(loads, list):
-            for raw in loads:
-                load = parse_load(raw)
-                if load is not None:
-                    self._known[load.load_id] = load
-        self._saved = self._to_save(self._cursor, self._known)
+        for source in map(parse_source, saved.get("sources") or []):
+            if source is not None:
+                self._known[source.source_id] = source
+        for run in map(parse_run, saved.get("runs") or []):
+            if run is not None:
+                self._runs[run.run_id] = run
+        self._saved = self._to_save(self._known, self._runs)
         return dict(self._known)
 
     @staticmethod
-    def _to_save(cursor: str | None, loads: dict[str, Load]) -> dict[str, Any]:
+    def _to_save(sources: dict[str, Source], runs: dict[str, Run]) -> dict[str, Any]:
         return {
-            "cursor": cursor,
-            "loads": [
-                {"loadId": load.load_id, "name": load.name, "tagName": load.tag, "units": load.unit}
-                for load in sorted(loads.values(), key=lambda load: load.load_id)
+            "sources": [
+                {"id": s.source_id, "kind": s.kind, "name": s.name, "tagName": s.tag}
+                for _, s in sorted(sources.items())
+            ],
+            "runs": [
+                {
+                    "id": r.run_id,
+                    "sourceId": r.source_id,
+                    "startAt": r.start.isoformat(),
+                    "endAt": r.end.isoformat(),
+                    "energyKwh": r.energy_kwh,
+                    "endClear": r.end_clear,
+                    "fired": r.fired,
+                    "gone": r.gone,
+                }
+                for _, r in sorted(runs.items())
             ],
         }
 
     @callback
     def async_subscribe(
-        self, load_id: str, handler: Callable[[RunEvent], None]
+        self, source_id: str, handler: Callable[[RunEvent], None]
     ) -> CALLBACK_TYPE:
-        """Have a load's events handed to ``handler``; what waited for it comes at once."""
-        self._handlers[load_id] = handler
-        for event in self._waiting.pop(load_id, []):
+        """Have a source's events handed to ``handler``; what waited for it comes at once."""
+        self._handlers[source_id] = handler
+        for event in self._waiting.pop(source_id, []):
             handler(event)
 
         @callback
         def _unsubscribe() -> None:
-            if self._handlers.get(load_id) is handler:
-                del self._handlers[load_id]
+            if self._handlers.get(source_id) is handler:
+                del self._handlers[source_id]
 
         return _unsubscribe
 
-    @callback
-    def async_hand_out(self) -> None:
-        """Fire what the last answers held, once the read they came in has succeeded.
+    async def async_hand_out(self) -> None:
+        """Fire what the last answer held.
 
-        A listener of this coordinator's own (event.py adds it after the one
-        that makes the entities of new loads), not a step of the read: the
-        entities of an answer's loads are there before its events are fired.
-        Events taken before a read failed halfway wait here for the next one
-        that works.
+        Two events of one entity never share a moment. Its state is the time
+        it last fired, and a trigger on the state would miss the second.
         """
-        if not self.last_update_success or not self.answered:
-            return
         events, self._taken = self._taken, []
-        loads = self.loads
+        fired: set[str] = set()
         for event in events:
-            if event.load_id not in loads:
-                # Said of a load that is gone: there is no entity to fire it on.
+            source_id = event.run.source_id
+            handler = self._handlers.get(source_id)
+            if handler is None:
+                waiting = self._waiting.setdefault(source_id, [])
+                waiting.append(event)
+                del waiting[:-RUNS_MOST_WAITING]
                 continue
-            handler = self._handlers.get(event.load_id)
-            if handler is not None:
-                handler(event)
-                continue
-            waiting = self._waiting.setdefault(event.load_id, [])
-            waiting.append(event)
-            del waiting[:-RUNS_MOST_WAITING]
-        for load_id in [load_id for load_id in self._waiting if load_id not in loads]:
-            del self._waiting[load_id]
+            if source_id in fired:
+                await _next_moment()
+            fired.add(source_id)
+            handler(event)
+
+    @property
+    def has_events(self) -> bool:
+        """Whether the last answer held something to fire."""
+        return bool(self._taken)
 
     def _slower(self) -> None:
         # Each failure in a row doubles the wait, up to the hour. A rejected
@@ -312,66 +411,64 @@ class RunFeed(DataUpdateCoordinator[dict[str, Load]]):
             )
         )
 
-    async def _async_update_data(self) -> dict[str, Load]:
-        loads = self.loads
-        asked_for: float | None = None
-        for _ in range(RUNS_MOST_PAGES):
-            try:
-                answer = await self._client.async_get_run_feed(self._cursor)
-            except TagHistorianError as err:
-                self._slower()
-                raise UpdateFailed(f"Could not read the loads' runs: {err}") from err
-
-            if not isinstance(answer, dict):
-                # A Tag Historian that does not have the endpoint: nothing to
-                # fire, and no reason to ask more than once an hour. What is
-                # known of the loads stays as it is.
-                self._failures = 0
-                self.update_interval = timedelta(seconds=RUNS_SLOWEST_POLL_SECONDS)
-                return loads
-
-            cursor = answer.get("cursor")
-            if not isinstance(cursor, str) or not cursor:
-                self._slower()
-                raise UpdateFailed("Could not read the loads' runs: the answer has no cursor")
-
-            loads = {}
-            for raw in answer.get("loads") or []:
-                load = parse_load(raw)
-                if load is not None:
-                    loads[load.load_id] = load
-            events = [
-                event
-                for event in (parse_event(raw) for raw in answer.get("events") or [])
-                if event is not None
-            ]
-
-            # Saved before anything is fired: see "A RUN IS FIRED ONCE" above.
-            to_save = self._to_save(cursor, loads)
-            if to_save != self._saved:
-                try:
-                    await self._store.async_save(to_save)
-                except (OSError, HomeAssistantError) as err:
-                    # Not saved, so not taken: the same cursor is asked again.
-                    self._slower()
-                    raise UpdateFailed(
-                        f"Could not save where the loads' runs were read to: {err}"
-                    ) from err
-                self._saved = to_save
-            self._cursor = cursor
-            self._known = loads
-            self.answered = True
-            self._taken.extend(events)
-
-            asked_for = _number(answer.get("pollSeconds"))
-            if answer.get("more") is not True:
-                break
-
+    def _worked(self, sources: dict[str, Source]) -> dict[str, Source]:
         self._failures = 0
+        least = RUNS_POLL_SECONDS if sources else RUNS_IDLE_POLL_SECONDS
         self.update_interval = timedelta(
-            seconds=min(
-                max(asked_for or RUNS_POLL_SECONDS, RUNS_POLL_SECONDS),
-                RUNS_SLOWEST_POLL_SECONDS,
-            )
+            seconds=min(max(self._asked_for, least), RUNS_SLOWEST_POLL_SECONDS)
         )
-        return loads
+        return sources
+
+    async def _async_update_data(self) -> dict[str, Source]:
+        try:
+            answer = await self._client.async_get_finished_runs(self._etag)
+        except TagHistorianError as err:
+            self._slower()
+            raise UpdateFailed(f"Could not read the finished runs: {err}") from err
+
+        if answer is None:
+            # A Tag Historian that does not have the endpoint: nothing to
+            # fire, and no reason to ask more than once an hour. What is
+            # known of the loads stays as it is.
+            self._failures = 0
+            self._etag = None
+            self.update_interval = timedelta(seconds=RUNS_SLOWEST_POLL_SECONDS)
+            return self.sources
+
+        if answer.body is None:
+            # Nothing has changed since the answer before.
+            return self._worked(self.sources)
+
+        complete_from = _time(answer.body.get("from"))
+        if complete_from is None:
+            self._slower()
+            raise UpdateFailed("Could not read the finished runs: the answer does not say from when")
+
+        sources = {
+            source.source_id: source
+            for source in map(parse_source, answer.body.get("sources") or [])
+            if source is not None
+        }
+        listed = [run for run in map(parse_run, answer.body.get("runs") or []) if run is not None]
+        runs, events = compare(
+            self._runs.values(), self._known, sources, listed, complete_from, dt_util.utcnow()
+        )
+
+        # Saved before anything is fired: see "A RUN IS FIRED ONCE" above.
+        to_save = self._to_save(sources, runs)
+        if to_save != self._saved:
+            try:
+                await self._store.async_save(to_save)
+            except (OSError, HomeAssistantError) as err:
+                # Not saved, so not taken: the next answer is compared with
+                # what was, and is asked for in full.
+                self._slower()
+                raise UpdateFailed(f"Could not save the finished runs: {err}") from err
+            self._saved = to_save
+        self._runs = runs
+        self._known = sources
+        self._etag = answer.etag
+        self.answered = True
+        self._taken.extend(events)
+        self._asked_for = _number(answer.body.get("pollSeconds")) or RUNS_POLL_SECONDS
+        return self._worked(sources)

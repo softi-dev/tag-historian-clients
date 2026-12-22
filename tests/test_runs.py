@@ -1,22 +1,23 @@
-"""The loads' event entities: what Tag Historian said of a run, fired once.
+"""The event entities of finished runs: each run fired once, and nothing else.
 
-Every event here is an entry of ``GET /api/loads/runs/feed`` as the API gives
-it; the integration works nothing out. So the tests are about the edges: a
-run fired once across polls, reloads and restarts; the cursor saved before
-anything is fired; a load's entity kept through a rename and gone with the
-load; and a poll that never holds up the readings.
+Every run here is an entry of ``GET /api/runs/finished`` as the API gives it.
+The API keeps nothing of what was said, so the tests are about what the
+integration keeps: a run fired once across polls, reloads and restarts; one
+that is found otherwise, or not at all, said to be; nothing from before; and a
+poll that never holds up the readings.
 """
 
 from __future__ import annotations
 
 import asyncio
-from datetime import timedelta
+import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-import yaml
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import __version__ as HA_VERSION
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -27,6 +28,7 @@ from pytest_homeassistant_custom_component.common import (
 )
 
 from custom_components.tag_historian.api import (
+    FinishedRunsAnswer,
     TagHistorianAuthError,
     TagHistorianClient,
     TagHistorianConnectionError,
@@ -43,69 +45,109 @@ from custom_components.tag_historian.const import (
 )
 from custom_components.tag_historian.runs import (
     EVENT_TYPES,
-    RUNS_MOST_PAGES,
+    FINISHED,
+    FIRED_WITHIN,
+    REVISED,
+    RUNS_IDLE_POLL_SECONDS,
     RUNS_POLL_SECONDS,
     RUNS_SLOWEST_POLL_SECONDS,
-    parse_event,
-    parse_load,
+    WITHDRAWN,
+    Run,
+    Source,
+    compare,
+    parse_run,
+    parse_source,
 )
 
-from .conftest import make_client
+from .conftest import make_client, readme_automation
 
 CLIENT_PATH = "custom_components.tag_historian.TagHistorianClient"
-FEED_URL = "https://api.taghistorian.com/api/loads/runs/feed"
+RUNS_URL = "https://api.taghistorian.com/api/runs/finished"
 
 POWER = "sensor.house_power"
 HEATER = "0a0a0a0a-0000-4000-8000-000000000001"
-CHARGER = "0b0b0b0b-0000-4000-8000-000000000002"
+WASHER = "0b0b0b0b-0000-4000-8000-000000000002"
 RUN = "1c1c1c1c-0000-4000-8000-000000000003"
 OTHER_RUN = "2d2d2d2d-0000-4000-8000-000000000004"
+THIRD_RUN = "3e3e3e3e-0000-4000-8000-000000000005"
 
 HEATER_ENTITY = "event.water_heater_run"
-CHARGER_ENTITY = "event.car_charger_run"
+WASHER_ENTITY = "event.washing_machine_power_run"
+
+NOW = datetime(2026, 12, 13, 10, 12, tzinfo=UTC)
 
 
-def load(load_id: str = HEATER, name: str = "Water heater") -> dict:
-    return {"loadId": load_id, "name": name, "tagName": POWER, "units": "W"}
+@pytest.fixture(autouse=True)
+def at_ten_twelve(freezer):
+    """Runs are judged against the clock: it stands at 10:12, and moves when an event is waited on."""
+    freezer.move_to(NOW)
+
+    async def _moves_on() -> None:
+        freezer.tick(timedelta(milliseconds=2))
+
+    with patch("custom_components.tag_historian.runs._next_moment", _moves_on):
+        yield
 
 
-def said(kind: str = "finished", load_id: str = HEATER, run_id: str = RUN, **changes) -> dict:
-    """One entry as the API answers it: a run of an hour that used 2.4 kWh."""
-    event = {
-        "seq": 7,
-        "kind": kind,
-        "at": "2026-12-13T10:12:00Z",
-        "runId": run_id,
-        "loadId": load_id,
+def heater(name: str = "Water heater", complete_to: str | None = "2026-12-13T09:55:00Z") -> dict:
+    return {
+        "id": HEATER,
+        "kind": "load",
+        "name": name,
+        "tagName": POWER,
+        "completeTo": complete_to,
+    }
+
+
+def washer(name: str = "Washing machine power") -> dict:
+    return {
+        "id": WASHER,
+        "kind": "machine",
+        "name": name,
+        "tagName": "sensor.washing_machine_power",
+        "completeTo": "2026-12-13T09:55:00Z",
+    }
+
+
+def ran(run_id: str = RUN, source_id: str = HEATER, **changes) -> dict:
+    """One run as the API answers it: an hour that used 2.4 kWh."""
+    run = {
+        "id": run_id,
+        "sourceId": source_id,
         "startAt": "2026-12-13T08:30:00Z",
         "endAt": "2026-12-13T09:30:00Z",
         "durationSeconds": 3600.0,
-        "energy": 2400.0,
         "energyKwh": 2.4,
-        "end": "step",
         "endClear": True,
     }
-    event.update(changes)
-    return event
+    run.update(changes)
+    return run
+
+
+def second(**changes) -> dict:
+    return ran(
+        OTHER_RUN, startAt="2026-12-13T09:35:00Z", endAt="2026-12-13T09:45:00Z", **changes
+    )
+
+
+def third(**changes) -> dict:
+    return ran(
+        THIRD_RUN, startAt="2026-12-13T09:50:00Z", endAt="2026-12-13T10:00:00Z", **changes
+    )
 
 
 def answer(
-    cursor: str,
-    *events: dict,
-    loads: list[dict] | None = None,
-    poll: int = 300,
-    more: bool = False,
-    reset: bool = False,
-) -> dict:
-    return {
-        "asOf": "2026-12-13T10:12:00Z",
-        "pollSeconds": poll,
-        "cursor": cursor,
-        "reset": reset,
-        "more": more,
-        "loads": [load()] if loads is None else loads,
-        "events": list(events),
-    }
+    *runs, sources: list[dict] | None = None, poll: int = 300, etag: str | None = None
+) -> FinishedRunsAnswer:
+    return FinishedRunsAnswer(
+        {
+            "pollSeconds": poll,
+            "from": "2026-12-11T10:00:00Z",
+            "sources": [heater()] if sources is None else sources,
+            "runs": list(runs),
+        },
+        etag,
+    )
 
 
 def make_entry(hass: HomeAssistant, entities: list[str] | None = None) -> MockConfigEntry:
@@ -119,11 +161,16 @@ def make_entry(hass: HomeAssistant, entities: list[str] | None = None) -> MockCo
     return entry
 
 
-async def set_up(hass: HomeAssistant, entry: MockConfigEntry, client) -> None:
+async def set_up(hass: HomeAssistant, first: FinishedRunsAnswer | None):
+    """An entry whose first answer is ``first``."""
+    entry = make_entry(hass)
+    client = make_client()
+    client.async_get_finished_runs.return_value = first
     with patch(CLIENT_PATH, return_value=client):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.LOADED
+    return entry, client
 
 
 async def reload(hass: HomeAssistant, entry: MockConfigEntry, client) -> None:
@@ -133,36 +180,26 @@ async def reload(hass: HomeAssistant, entry: MockConfigEntry, client) -> None:
     assert entry.state is ConfigEntryState.LOADED
 
 
-async def poll_again(hass: HomeAssistant, freezer, seconds: int = RUNS_POLL_SECONDS) -> None:
-    """Let ``seconds`` pass, and whatever was due in them run."""
+async def poll(hass: HomeAssistant, freezer, client, given=None, seconds=RUNS_POLL_SECONDS) -> None:
+    """Let ``seconds`` pass, with ``given`` as what the API answers from now on."""
+    if given is not None:
+        client.async_get_finished_runs.return_value = given
     freezer.tick(timedelta(seconds=seconds))
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
 
 
-def cursors(client) -> list[str | None]:
-    """The cursor of every read so far, in order."""
-    return [call.args[0] for call in client.async_get_run_feed.await_args_list]
-
-
-def fired(hass: HomeAssistant, entity_id: str) -> list:
-    """Every event the entity fires from here on, as the state it left.
-
-    Each is a state change Home Assistant tells of, also when two are fired
-    in the same millisecond and so carry the same time on a Home Assistant
-    that does not move the second one on. Coming back after a reload, or from
-    unavailable, is no event.
-    """
+def fired(hass: HomeAssistant, entity_id: str = HEATER_ENTITY) -> list:
+    """What the entity fires from here on, as the state it left. Coming back is no event."""
     seen: list = []
 
     @callback
     def _changed(event) -> None:
-        old = event.data.get("old_state")
-        new = event.data.get("new_state")
+        old, new = event.data.get("old_state"), event.data.get("new_state")
         if (
             event.data.get("entity_id") == entity_id
             and old is not None
-            and old.state != "unavailable"
+            and old.state not in ("unavailable", new.state if new else None)
             and new is not None
             and "run_id" in new.attributes
         ):
@@ -172,203 +209,209 @@ def fired(hass: HomeAssistant, entity_id: str) -> list:
     return seen
 
 
-# ---- The entity ----------------------------------------------------------------
+def types(events: list) -> list[str]:
+    return [state.attributes["event_type"] for state in events]
 
 
-async def test_a_load_has_an_event_entity_and_a_finished_run_is_fired_on_it(
+# ---- What an answer adds to the one before -----------------------------------------
+
+
+def _run(run_id: str, start: float, end: float, **changes) -> Run:
+    """A run of the heater, its edges in hours before NOW."""
+    values = {"energy_kwh": 2.0, "end_clear": True, **changes}
+    return Run(run_id, HEATER, NOW - timedelta(hours=start), NOW - timedelta(hours=end), **values)
+
+
+def _compare(known, listed, *, complete_to: float | None = 0.25, seen_before: bool = True):
+    source = Source(
+        HEATER,
+        "load",
+        "Water heater",
+        POWER,
+        None if complete_to is None else NOW - timedelta(hours=complete_to),
+    )
+    keep, events = compare(
+        known, [HEATER] if seen_before else [], {HEATER: source}, listed, NOW - timedelta(hours=48), NOW
+    )
+    return keep, [(event.event_type, event.run.run_id, event.replaces) for event in events]
+
+
+def test_a_new_run_is_finished_once() -> None:
+    keep, events = _compare([], [_run("a", 2, 1)])
+    assert events == [(FINISHED, "a", None)]
+    assert _compare(keep.values(), [_run("a", 2, 1)])[1] == []
+
+
+def test_what_a_source_did_before_it_was_first_seen_is_not_news_then_or_later() -> None:
+    keep, events = _compare([], [_run("a", 2, 1)], seen_before=False)
+    assert events == []
+    assert _compare(keep.values(), [_run("a", 2, 0.5)])[1] == [], "nor when it is found otherwise"
+    assert _compare(keep.values(), [])[1] == [], "nor when it is gone"
+
+
+def test_a_run_first_seen_half_a_day_late_is_not_fired() -> None:
+    hours = FIRED_WITHIN.total_seconds() / 3600
+    assert _compare([], [_run("a", hours + 1, hours + 0.01)])[1] == []
+    assert _compare([], [_run("a", hours + 1, hours - 0.01)])[1] == [(FINISHED, "a", None)]
+
+
+def test_a_fired_run_found_otherwise_is_revised_and_small_changes_are_not_said() -> None:
+    known = [_run("a", 2, 1, fired=True)]
+    assert _compare(known, [_run("a", 2, 0.5)])[1] == [(REVISED, "a", None)]
+    assert _compare(known, [_run("a", 2, 1, energy_kwh=2.2)])[1] == [(REVISED, "a", None)]
+    keep, events = _compare(known, [_run("a", 2, 1, energy_kwh=2.015)])
+    assert events == []
+    assert keep["a"].energy_kwh == 2.0, "compared with what was fired, so small steps add up"
+    assert _compare(known, [_run("a", 2, 1, energy_kwh=None)])[1] == []
+
+
+def test_a_run_found_at_another_start_replaces_the_one_that_was_fired() -> None:
+    known = [_run("a", 2, 1, fired=True)]
+    keep, events = _compare(known, [_run("b", 1.9, 1)])
+    assert events == [(REVISED, "b", "a")]
+    assert set(keep) == {"b"}
+    assert _compare(known, [_run("b", 1.9, 1)], complete_to=None)[1] == [(REVISED, "b", "a")]
+    # A later run is another run.
+    assert (FINISHED, "c", None) in _compare(known, [_run("c", 0.9, 0.5)])[1]
+
+
+def test_a_run_that_is_gone_is_withdrawn_once_and_only_where_the_answer_is_complete() -> None:
+    known = [_run("a", 2, 1, fired=True)]
+    keep, events = _compare(known, [])
+    assert events == [(WITHDRAWN, "a", None)]
+    assert _compare(keep.values(), [])[1] == []
+    assert _compare(keep.values(), [_run("a", 2, 1)])[1] == [(REVISED, "a", None)], "and back is no new run"
+
+    # Tag Historian is going through the readings again, or has not come to its end yet.
+    for complete_to in (None, 1.0, 5.0):
+        keep, events = _compare(known, [], complete_to=complete_to)
+        assert events == []
+        assert keep["a"].fired
+    # Older than the answer goes back: forgotten, not withdrawn.
+    assert _compare([_run("a", 50, 49, fired=True)], []) == ({}, [])
+    assert _compare([_run("a", 50, 40, fired=True)], [])[1] == []
+
+
+# ---- The entity --------------------------------------------------------------------
+
+
+async def test_a_load_and_a_machine_have_an_event_entity_and_a_finished_run_is_fired_on_it(
     hass: HomeAssistant, freezer
 ) -> None:
-    entry = make_entry(hass)
-    client = make_client()
-    client.async_get_run_feed.return_value = answer("6", reset=True)
-
-    await set_up(hass, entry, client)
+    both = [heater(), washer()]
+    entry, client = await set_up(hass, answer(second(), sources=both))
 
     state = hass.states.get(HEATER_ENTITY)
-    assert state is not None
     assert state.state == "unknown", "nothing from before the integration asked is fired"
     assert state.name == "Runs: Water heater"
     assert state.attributes["event_types"] == ["run_finished", "run_revised", "run_withdrawn"]
-    assert cursors(client) == [None]
+    assert hass.states.get(WASHER_ENTITY).name == "Runs: Washing machine power"
     registered = er.async_get(hass).async_get(HEATER_ENTITY)
-    assert registered.unique_id == f"{entry.entry_id}_load_run_{HEATER}"
+    assert registered.unique_id == f"{entry.entry_id}_run_{HEATER}"
 
-    client.async_get_run_feed.return_value = answer("7", said())
-    await poll_again(hass, freezer)
+    await poll(hass, freezer, client, answer(second(), ran(source_id=WASHER), sources=both))
 
-    assert cursors(client) == [None, "6"]
-    state = hass.states.get(HEATER_ENTITY)
-    assert state.state not in ("unknown", "unavailable")
-    assert state.attributes["event_type"] == "run_finished"
-    assert state.attributes["run_id"] == RUN
-    assert state.attributes["start"] == "2026-12-13T08:30:00+00:00"
-    assert state.attributes["end"] == "2026-12-13T09:30:00+00:00"
-    assert state.attributes["duration"] == 3600.0
-    assert state.attributes["energy_kwh"] == 2.4
-    assert state.attributes["end_kind"] == "step"
-    assert state.attributes["end_clear"] is True
-    assert "replaces" not in state.attributes
+    attributes = hass.states.get(WASHER_ENTITY).attributes
+    assert attributes["event_type"] == "run_finished"
+    assert attributes["run_id"] == RUN
+    assert attributes["start"] == "2026-12-13T08:30:00+00:00"
+    assert attributes["end"] == "2026-12-13T09:30:00+00:00"
+    assert attributes["duration"] == 3600
+    assert attributes["energy_kwh"] == 2.4
+    assert attributes["end_clear"] is True
+    assert "replaces" not in attributes
+    assert hass.states.get(HEATER_ENTITY).state == "unknown"
 
 
-async def test_a_run_is_fired_once_however_often_the_feed_is_asked(
+async def test_a_run_is_fired_once_and_later_as_what_it_became(hass: HomeAssistant, freezer) -> None:
+    _, client = await set_up(hass, answer())
+    events = fired(hass)
+
+    await poll(hass, freezer, client, answer(ran()))
+    await poll(hass, freezer, client)
+    await poll(hass, freezer, client, answer(ran(energyKwh=2.6)))
+    await poll(hass, freezer, client, answer())
+    await poll(hass, freezer, client)
+
+    assert types(events) == [FINISHED, REVISED, WITHDRAWN]
+    assert events[1].attributes["energy_kwh"] == 2.6
+    assert events[2].attributes["run_id"] == RUN
+
+
+async def test_after_a_reload_nothing_is_fired_again_and_what_finished_meanwhile_is(
     hass: HomeAssistant, freezer
 ) -> None:
-    entry = make_entry(hass)
-    client = make_client()
-    client.async_get_run_feed.return_value = answer("6", reset=True)
-    await set_up(hass, entry, client)
-    events = fired(hass, HEATER_ENTITY)
-
-    client.async_get_run_feed.return_value = answer("7", said())
-    await poll_again(hass, freezer)
-    client.async_get_run_feed.return_value = answer("7")
-    await poll_again(hass, freezer)
-    await poll_again(hass, freezer)
-
-    assert len(events) == 1
-    assert cursors(client) == [None, "6", "7", "7"]
-
-
-async def test_a_revised_and_a_withdrawn_run_are_fired_as_what_they_are(
-    hass: HomeAssistant, freezer
-) -> None:
-    entry = make_entry(hass)
-    client = make_client()
-    client.async_get_run_feed.return_value = answer("6", reset=True)
-    await set_up(hass, entry, client)
-    events = fired(hass, HEATER_ENTITY)
-
-    client.async_get_run_feed.return_value = answer(
-        "9",
-        said(),
-        said("revised", run_id=OTHER_RUN, replaces=RUN, energyKwh=2.6, end="floor", endClear=False),
-        said("withdrawn", run_id=OTHER_RUN),
-    )
-    await poll_again(hass, freezer)
-
-    assert [state.attributes["event_type"] for state in events] == [
-        "run_finished",
-        "run_revised",
-        "run_withdrawn",
-    ]
-    revised = events[1].attributes
-    assert revised["run_id"] == OTHER_RUN
-    assert revised["replaces"] == RUN
-    assert revised["energy_kwh"] == 2.6
-    assert revised["end_kind"] == "floor"
-    assert revised["end_clear"] is False
-
-
-# ---- Once, across reloads and restarts -----------------------------------------
-
-
-async def test_the_cursor_is_kept_across_a_reload_so_a_run_is_not_fired_again(
-    hass: HomeAssistant, hass_storage, freezer
-) -> None:
-    entry = make_entry(hass)
-    client = make_client()
-    client.async_get_run_feed.return_value = answer("6", reset=True)
-    await set_up(hass, entry, client)
-    client.async_get_run_feed.return_value = answer("7", said())
-    await poll_again(hass, freezer)
+    entry, client = await set_up(hass, answer())
+    await poll(hass, freezer, client, answer(ran()))
     last_fired = hass.states.get(HEATER_ENTITY).state
+    events = fired(hass)
 
-    key = STORAGE_KEY_RUNS.format(entry_id=entry.entry_id)
-    assert hass_storage[key]["data"]["cursor"] == "7"
-    assert [saved["loadId"] for saved in hass_storage[key]["data"]["loads"]] == [HEATER]
-
-    client.async_get_run_feed.reset_mock()
-    client.async_get_run_feed.return_value = answer("7")
-    events = fired(hass, HEATER_ENTITY)
     await reload(hass, entry, client)
-
-    assert cursors(client) == ["7"], "it reads on from where it was, not from the start"
     assert events == []
-    state = hass.states.get(HEATER_ENTITY)
-    assert state.state == last_fired, "the entity is back with the event it last fired"
-    assert state.attributes["run_id"] == RUN
+    assert hass.states.get(HEATER_ENTITY).state == last_fired, "back with the event it last fired"
+
+    client.async_get_finished_runs.return_value = answer(ran(), second())
+    freezer.tick(timedelta(seconds=30))
+    await reload(hass, entry, client)
+    assert [state.attributes["run_id"] for state in events] == [OTHER_RUN]
 
 
-async def test_after_a_restart_the_entities_are_back_at_once_before_the_feed_answers(
+async def test_after_a_restart_the_entities_are_back_before_the_api_answers(
     hass: HomeAssistant, hass_storage
 ) -> None:
     entry = make_entry(hass)
-    hass_storage[STORAGE_KEY_RUNS.format(entry_id=entry.entry_id)] = {
+    key = STORAGE_KEY_RUNS.format(entry_id=entry.entry_id)
+    hass_storage[key] = {
         "version": 1,
         "minor_version": 1,
-        "key": STORAGE_KEY_RUNS.format(entry_id=entry.entry_id),
-        "data": {"cursor": "41", "loads": [load(), load(CHARGER, "Car charger")]},
+        "key": key,
+        "data": {"sources": [heater(), washer()], "runs": []},
     }
     client = make_client()
     never = asyncio.Event()
 
-    async def _hangs(cursor):
+    async def _hangs(etag):
         await never.wait()
 
-    client.async_get_run_feed.side_effect = _hangs
-
+    client.async_get_finished_runs.side_effect = _hangs
     with patch(CLIENT_PATH, return_value=client):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await asyncio.sleep(0)
 
     assert hass.states.get(HEATER_ENTITY) is not None
-    assert hass.states.get(CHARGER_ENTITY) is not None
-    assert cursors(client) == ["41"]
+    assert hass.states.get(WASHER_ENTITY) is not None
 
     never.set()
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
 
 
-async def test_the_cursor_is_saved_before_the_run_is_fired(
+async def test_it_is_saved_before_it_is_fired_and_a_save_that_fails_fires_nothing_yet(
     hass: HomeAssistant, hass_storage, freezer
 ) -> None:
-    """A Home Assistant that stops in between has lost the event, not kept it to fire twice."""
-    entry = make_entry(hass)
-    client = make_client()
-    client.async_get_run_feed.return_value = answer("6", reset=True)
-    await set_up(hass, entry, client)
+    entry, client = await set_up(hass, answer(etag='W/"one"'))
     key = STORAGE_KEY_RUNS.format(entry_id=entry.entry_id)
-    saved_when_fired: list[str] = []
+    events = fired(hass)
+    saved_when_fired: list[bool] = []
+    hass.bus.async_listen(
+        "state_changed",
+        callback(lambda _: saved_when_fired.append(hass_storage[key]["data"]["runs"][0]["fired"])),
+    )
 
-    @callback
-    def _changed(event) -> None:
-        if event.data.get("entity_id") == HEATER_ENTITY:
-            saved_when_fired.append(hass_storage[key]["data"]["cursor"])
-
-    hass.bus.async_listen("state_changed", _changed)
-    client.async_get_run_feed.return_value = answer("7", said())
-    await poll_again(hass, freezer)
-
-    assert saved_when_fired == ["7"]
-
-
-async def test_a_save_that_fails_fires_nothing_and_the_same_cursor_is_asked_again(
-    hass: HomeAssistant, freezer
-) -> None:
-    entry = make_entry(hass)
-    client = make_client()
-    client.async_get_run_feed.return_value = answer("6", reset=True)
-    await set_up(hass, entry, client)
-    events = fired(hass, HEATER_ENTITY)
-
-    client.async_get_run_feed.return_value = answer("7", said())
     with patch(
         "custom_components.tag_historian.runs.Store.async_save", side_effect=OSError("disk full")
     ):
-        await poll_again(hass, freezer)
+        await poll(hass, freezer, client, answer(ran(), etag='W/"two"'))
     assert events == []
 
-    await poll_again(hass, freezer, RUNS_SLOWEST_POLL_SECONDS)
-    assert cursors(client)[-1] == "6", "the cursor that was not saved was not moved"
-    assert len(events) == 1
+    await poll(hass, freezer, client, seconds=RUNS_SLOWEST_POLL_SECONDS)
+    assert client.async_get_finished_runs.await_args.args == ('W/"one"',), "what was not kept was not taken"
+    assert types(events) == [FINISHED]
+    assert saved_when_fired == [True]
 
 
-async def test_removing_the_entry_forgets_the_cursor(hass: HomeAssistant, hass_storage) -> None:
-    entry = make_entry(hass)
-    client = make_client()
-    client.async_get_run_feed.return_value = answer("6", reset=True)
-    await set_up(hass, entry, client)
+async def test_removing_the_entry_forgets_the_runs(hass: HomeAssistant, hass_storage) -> None:
+    entry, client = await set_up(hass, answer(ran()))
     key = STORAGE_KEY_RUNS.format(entry_id=entry.entry_id)
     assert key in hass_storage
 
@@ -379,219 +422,138 @@ async def test_removing_the_entry_forgets_the_cursor(hass: HomeAssistant, hass_s
     assert key not in hass_storage
 
 
-# ---- The README's automation ----------------------------------------------------
-
-
-def readme_automation(entity_id: str = HEATER_ENTITY) -> dict:
-    """The automation of the README's section on these events, as it is written there.
-
-    Its trigger and conditions are the README's own; the action is one the
-    test can count, and the entity the one the test is about.
-    """
-    readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
-    section = readme.split("## When a load finishes a run, as events", 1)[1]
-    example = section.split("```yaml", 1)[1].split("```", 1)[0]
-    automation = yaml.safe_load(example)["automation"][0]
-    assert automation["trigger"] == [{"platform": "state", "entity_id": HEATER_ENTITY}]
-    automation["trigger"][0]["entity_id"] = entity_id
-    automation["action"] = [
-        {"service": "test.ran", "data": {"run": "{{ trigger.to_state.attributes.run_id }}"}}
-    ]
-    return automation
-
-
-async def set_up_readme_automation(hass: HomeAssistant, entity_id: str = HEATER_ENTITY) -> list[str]:
-    """Have the README's automation run, and return the list its runs land in."""
-    ran: list[str] = []
-
-    async def _ran(call) -> None:
-        ran.append(call.data["run"])
-
-    hass.services.async_register("test", "ran", _ran)
-    # Home Assistant copies its own blueprints into the configuration folder
-    # when automations are set up; the tests' folder is not theirs to write.
-    with patch("homeassistant.components.blueprint.models.DomainBlueprints.async_populate"):
-        assert await async_setup_component(
-            hass, "automation", {"automation": [readme_automation(entity_id)]}
-        )
-        await hass.async_block_till_done()
-    return ran
-
-
-async def test_the_readme_automation_runs_once_for_a_run_through_a_failed_read(
-    hass: HomeAssistant, freezer
-) -> None:
-    entry = make_entry(hass)
-    client = make_client()
-    client.async_get_run_feed.return_value = answer("6", reset=True)
-    await set_up(hass, entry, client)
-    ran = await set_up_readme_automation(hass)
-
-    client.async_get_run_feed.return_value = answer("7", said())
-    await poll_again(hass, freezer)
-    assert ran == [RUN]
-    told = hass.states.get(HEATER_ENTITY)
-
-    client.async_get_run_feed.side_effect = TagHistorianConnectionError("no answer")
-    await poll_again(hass, freezer)
-    assert hass.states.get(HEATER_ENTITY) == told, "the last event stays what was last said"
-
-    client.async_get_run_feed.side_effect = None
-    client.async_get_run_feed.return_value = answer("7")
-    await poll_again(hass, freezer, 2 * RUNS_POLL_SECONDS)
-    assert cursors(client)[-2:] == ["7", "7"], "the read failed, and was made again"
-    assert ran == [RUN]
-
-
-async def test_the_readme_automation_does_not_run_again_after_a_reload_or_a_rename(
-    hass: HomeAssistant, freezer
-) -> None:
-    entry = make_entry(hass)
-    client = make_client()
-    client.async_get_run_feed.return_value = answer("6", reset=True)
-    await set_up(hass, entry, client)
-    ran = await set_up_readme_automation(hass)
-    client.async_get_run_feed.return_value = answer("7", said())
-    await poll_again(hass, freezer)
-    assert ran == [RUN]
-
-    client.async_get_run_feed.return_value = answer("7")
-    await reload(hass, entry, client)
-    assert hass.states.get(HEATER_ENTITY).attributes["run_id"] == RUN, "back with its last event"
-    assert ran == [RUN]
-
-    client.async_get_run_feed.return_value = answer("7", loads=[load(name="Boiler")])
-    await poll_again(hass, freezer)
-    assert ran == [RUN]
-
-    # And the next run is one more.
-    client.async_get_run_feed.return_value = answer(
-        "8", said(run_id=OTHER_RUN), loads=[load(name="Boiler")]
-    )
-    await poll_again(hass, freezer)
-    assert ran == [RUN, OTHER_RUN]
-
-
-async def test_the_readme_automation_runs_for_each_finished_run_and_for_nothing_else(
-    hass: HomeAssistant, freezer
-) -> None:
-    third = "3e3e3e3e-0000-4000-8000-000000000005"
-    entry = make_entry(hass)
-    client = make_client()
-    client.async_get_run_feed.return_value = answer("6", reset=True)
-    await set_up(hass, entry, client)
-    ran = await set_up_readme_automation(hass)
-
-    # Three in one answer, as after Home Assistant has been off for some hours.
-    client.async_get_run_feed.return_value = answer(
-        "9", said(), said(run_id=OTHER_RUN), said(run_id=third)
-    )
-    await poll_again(hass, freezer)
-    assert ran == [RUN, OTHER_RUN, third]
-
-    client.async_get_run_feed.return_value = answer(
-        "11", said("revised", run_id=third, energyKwh=2.6), said("withdrawn", run_id=third)
-    )
-    await poll_again(hass, freezer)
-    assert hass.states.get(HEATER_ENTITY).attributes["event_type"] == "run_withdrawn"
-    assert ran == [RUN, OTHER_RUN, third]
-
-
-async def test_the_readme_automation_runs_for_the_first_run_of_a_load_just_named(
-    hass: HomeAssistant, freezer
-) -> None:
-    entry = make_entry(hass)
-    client = make_client()
-    client.async_get_run_feed.return_value = answer("6", reset=True)
-    await set_up(hass, entry, client)
-    ran = await set_up_readme_automation(hass, CHARGER_ENTITY)
-
-    client.async_get_run_feed.return_value = answer(
-        "7", said(load_id=CHARGER), loads=[load(), load(CHARGER, "Car charger")]
-    )
-    await poll_again(hass, freezer)
-
-    assert ran == [RUN]
-
-
-# ---- The loads -----------------------------------------------------------------
-
-
-async def test_a_load_first_named_with_its_run_gets_its_entity_and_then_the_run(
-    hass: HomeAssistant, freezer
-) -> None:
-    entry = make_entry(hass)
-    client = make_client()
-    client.async_get_run_feed.return_value = answer("6", reset=True)
-    await set_up(hass, entry, client)
-    assert hass.states.get(CHARGER_ENTITY) is None
-
-    client.async_get_run_feed.return_value = answer(
-        "7", said(load_id=CHARGER), loads=[load(), load(CHARGER, "Car charger")]
-    )
-    await poll_again(hass, freezer)
-
-    state = hass.states.get(CHARGER_ENTITY)
-    assert state is not None
-    assert state.attributes["event_type"] == "run_finished"
-    assert state.attributes["run_id"] == RUN
-    assert hass.states.get(HEATER_ENTITY).state == "unknown", "the other load fired nothing"
-
-
 async def test_a_renamed_load_keeps_its_entity_and_a_deleted_one_loses_it(
     hass: HomeAssistant, freezer
 ) -> None:
-    entry = make_entry(hass)
-    client = make_client()
-    client.async_get_run_feed.return_value = answer(
-        "6", reset=True, loads=[load(), load(CHARGER, "Car charger")]
-    )
-    await set_up(hass, entry, client)
+    entry, client = await set_up(hass, answer(sources=[heater(), washer()]))
     registry = er.async_get(hass)
     unique_id = registry.async_get(HEATER_ENTITY).unique_id
 
-    client.async_get_run_feed.return_value = answer("6", loads=[load(name="Boiler")])
-    await poll_again(hass, freezer)
+    await poll(hass, freezer, client, answer(sources=[heater("Boiler")]))
 
-    assert registry.async_get(HEATER_ENTITY).unique_id == unique_id, "the id an automation points at stays"
+    assert registry.async_get(HEATER_ENTITY).unique_id == unique_id, "what an automation points at stays"
     assert hass.states.get("event.boiler_run") is None
-    assert hass.states.get(CHARGER_ENTITY) is None
-    assert registry.async_get(CHARGER_ENTITY) is None
-
-    # The name is the load's new one at the latest from the next reload.
+    assert registry.async_get(WASHER_ENTITY) is None
     await reload(hass, entry, client)
     assert hass.states.get(HEATER_ENTITY).name == "Runs: Boiler"
 
 
-async def test_what_is_said_of_a_load_that_is_not_named_is_fired_nowhere(
+async def test_a_load_first_named_with_its_runs_gets_its_entity_and_fires_only_the_next(
     hass: HomeAssistant, freezer
 ) -> None:
-    entry = make_entry(hass)
-    client = make_client()
-    client.async_get_run_feed.return_value = answer("6", reset=True)
-    await set_up(hass, entry, client)
-
-    client.async_get_run_feed.return_value = answer("7", said("withdrawn", load_id=CHARGER))
-    await poll_again(hass, freezer)
-
+    """Defining a load has months of readings gone through: none of that is news."""
+    _, client = await set_up(hass, answer(sources=[]))
+    events = fired(hass)
+    await poll(hass, freezer, client, answer(ran()), RUNS_IDLE_POLL_SECONDS)
     assert hass.states.get(HEATER_ENTITY).state == "unknown"
-    assert hass.states.get(CHARGER_ENTITY) is None
-    assert cursors(client)[-1] == "6"
-    await poll_again(hass, freezer)
-    assert cursors(client)[-1] == "7", "and it is not asked for again"
+
+    await poll(hass, freezer, client, answer(ran(), second()))
+    assert [state.attributes["run_id"] for state in events] == [OTHER_RUN]
 
 
-async def test_an_account_without_loads_has_no_event_entities(hass: HomeAssistant) -> None:
-    entry = make_entry(hass)
-    client = make_client()
-    client.async_get_run_feed.return_value = answer("0", reset=True, loads=[])
+# ---- The README's automation ---------------------------------------------------------
 
-    await set_up(hass, entry, client)
-
-    assert hass.states.async_entity_ids("event") == []
+README_SECTION = "## Tell me when the washing machine is done"
 
 
-# ---- The poll ------------------------------------------------------------------
+async def test_the_readme_automation_tells_once_through_failed_reads_reloads_and_revisions(
+    hass: HomeAssistant, freezer
+) -> None:
+    entry, client = await set_up(hass, answer(sources=[washer()]))
+    told = await readme_automation(hass, README_SECTION)
+    done = ran(source_id=WASHER, energyKwh=0.8349, endAt="2026-12-13T09:41:00Z")
+
+    await poll(hass, freezer, client, answer(done, sources=[washer()]))
+    once = [
+        {
+            "title": "The washing machine is done",
+            "message": "It ran for 71 min and used 0.83 kWh.",
+        }
+    ]
+    assert told == once
+
+    client.async_get_finished_runs.side_effect = TagHistorianConnectionError("no answer")
+    await poll(hass, freezer, client)
+    client.async_get_finished_runs.side_effect = None
+    await poll(hass, freezer, client, seconds=2 * RUNS_POLL_SECONDS)
+    await reload(hass, entry, client)
+    await poll(hass, freezer, client, answer(done, sources=[washer("Washer")]))
+    await poll(hass, freezer, client, answer({**done, "energyKwh": 1.2}, sources=[washer("Washer")]))
+    await poll(hass, freezer, client, answer(sources=[washer("Washer")]))
+    assert hass.states.get(WASHER_ENTITY).attributes["event_type"] == WITHDRAWN
+    assert told == once
+
+    # Without its energy the sentence is still one.
+    unknown = third(sourceId=WASHER, energyKwh=None)
+    await poll(hass, freezer, client, answer(unknown, sources=[washer("Washer")]))
+    assert [t["message"] for t in told[1:]] == ["It ran for 10 min."]
+
+
+async def test_the_readme_automation_tells_of_each_of_several_runs_in_one_answer(
+    hass: HomeAssistant, freezer
+) -> None:
+    _, client = await set_up(hass, answer(sources=[washer()]))
+    told = await readme_automation(hass, README_SECTION)
+    three = [{**run, "sourceId": WASHER} for run in (ran(), second(), third())]
+
+    await poll(hass, freezer, client, answer(*three, sources=[washer()]))
+
+    assert [t["message"][:14] for t in told] == ["It ran for 60 ", "It ran for 10 ", "It ran for 10 "]
+
+
+@pytest.mark.skipif(
+    tuple(int(part) for part in HA_VERSION.split(".")[:2]) < (2026, 10),
+    reason="the oldest Home Assistant this is tested on has no Event received trigger",
+)
+async def test_the_event_received_trigger_the_readme_names_does_the_same(
+    hass: HomeAssistant, freezer
+) -> None:
+    entry, client = await set_up(hass, answer(sources=[washer()]))
+    told: list = []
+
+    async def _tell(call) -> None:
+        told.append(call.data["run"])
+
+    hass.services.async_register("test", "tell", _tell)
+    with patch("homeassistant.components.blueprint.models.DomainBlueprints.async_populate"):
+        assert await async_setup_component(
+            hass,
+            "automation",
+            {
+                "automation": [
+                    {
+                        "alias": "Event received",
+                        "triggers": [
+                            {
+                                "trigger": "event.received",
+                                "target": {"entity_id": WASHER_ENTITY},
+                                "options": {"event_type": ["run_finished"]},
+                            }
+                        ],
+                        "actions": [
+                            {
+                                "action": "test.tell",
+                                "data": {
+                                    "run": f"{{{{ state_attr('{WASHER_ENTITY}', 'run_id') }}}}"
+                                },
+                            }
+                        ],
+                    }
+                ]
+            },
+        )
+        await hass.async_block_till_done()
+    assert hass.states.get("automation.event_received").state == "on"
+
+    done = ran(source_id=WASHER)
+    await poll(hass, freezer, client, answer(done, sources=[washer()]))
+    await reload(hass, entry, client)
+    await poll(hass, freezer, client, answer({**done, "energyKwh": 3}, sources=[washer()]))
+
+    assert told == [RUN]
+
+
+# ---- The poll ------------------------------------------------------------------------
 
 
 async def test_a_read_that_never_answers_holds_up_neither_setup_nor_the_readings(
@@ -603,17 +565,16 @@ async def test_a_read_that_never_answers_holds_up_neither_setup_nor_the_readings
     client.async_write.return_value = WriteResult(WriteOutcome.OK)
     never = asyncio.Event()
 
-    async def _hangs(cursor):
+    async def _hangs(etag):
         await never.wait()
 
-    client.async_get_run_feed.side_effect = _hangs
-
+    client.async_get_finished_runs.side_effect = _hangs
     with patch(CLIENT_PATH, return_value=client):
         assert await hass.config_entries.async_setup(entry.entry_id)
         # Not async_block_till_done: that would wait for the read this is about.
         await asyncio.sleep(0)
     assert entry.state is ConfigEntryState.LOADED
-    client.async_get_run_feed.assert_awaited()
+    client.async_get_finished_runs.assert_awaited()
 
     hass.states.async_set(POWER, "250")
     await asyncio.sleep(0)
@@ -626,205 +587,136 @@ async def test_a_read_that_never_answers_holds_up_neither_setup_nor_the_readings
     await hass.async_block_till_done()
 
 
+async def test_an_answer_without_a_body_changes_nothing_and_the_tag_is_sent_back(
+    hass: HomeAssistant, freezer
+) -> None:
+    _, client = await set_up(hass, answer(etag='W/"one"'))
+    events = fired(hass)
+    unchanged = FinishedRunsAnswer(None, 'W/"one"')
+
+    await poll(hass, freezer, client, unchanged)
+    await poll(hass, freezer, client, unchanged)
+    await poll(hass, freezer, client, answer(ran(), etag='W/"two"'))
+    await poll(hass, freezer, client)
+
+    sent = [call.args[0] for call in client.async_get_finished_runs.await_args_list]
+    assert sent == [None, 'W/"one"', 'W/"one"', 'W/"one"', 'W/"two"']
+    assert types(events) == [FINISHED]
+
+
 async def test_failures_make_it_ask_less_often_up_to_the_hour_and_an_answer_resets_it(
     hass: HomeAssistant, freezer
 ) -> None:
-    entry = make_entry(hass)
-    client = make_client()
-    client.async_get_run_feed.return_value = answer("6", reset=True)
-    await set_up(hass, entry, client)
-    assert client.async_get_run_feed.await_count == 1
+    entry, client = await set_up(hass, answer())
+    asked = client.async_get_finished_runs
 
-    client.async_get_run_feed.side_effect = TagHistorianConnectionError("no answer")
-    await poll_again(hass, freezer)
-    assert client.async_get_run_feed.await_count == 2
-    assert hass.states.get(HEATER_ENTITY).state == "unknown", "a failed read leaves the entity as it was"
-
+    asked.side_effect = TagHistorianConnectionError("no answer")
+    await poll(hass, freezer, client)
+    assert asked.await_count == 2
+    assert hass.states.get(HEATER_ENTITY).state == "unknown", "a failed read leaves it as it was"
     # Ten minutes now, not five.
-    await poll_again(hass, freezer)
-    assert client.async_get_run_feed.await_count == 2
-    await poll_again(hass, freezer)
-    assert client.async_get_run_feed.await_count == 3
+    await poll(hass, freezer, client)
+    assert asked.await_count == 2
+    await poll(hass, freezer, client)
+    assert asked.await_count == 3
 
     # A key Tag Historian rejects is one more failure here; reauthentication is the quota poll's.
-    client.async_get_run_feed.side_effect = TagHistorianAuthError("rejected")
-    await poll_again(hass, freezer, 1200)
-    assert client.async_get_run_feed.await_count == 4
-    await poll_again(hass, freezer, 2400)
-    assert client.async_get_run_feed.await_count == 5
-    await poll_again(hass, freezer, 3000)
-    assert client.async_get_run_feed.await_count == 5, "never sooner than the hour allows"
-    await poll_again(hass, freezer, 600)
-    assert client.async_get_run_feed.await_count == 6
+    asked.side_effect = TagHistorianAuthError("rejected")
+    await poll(hass, freezer, client, seconds=1200)
+    await poll(hass, freezer, client, seconds=2400)
+    assert asked.await_count == 5
+    await poll(hass, freezer, client, seconds=3000)
+    assert asked.await_count == 5
+    await poll(hass, freezer, client, seconds=600)
+    assert asked.await_count == 6
     assert entry.state is ConfigEntryState.LOADED
 
-    client.async_get_run_feed.side_effect = None
-    await poll_again(hass, freezer, RUNS_SLOWEST_POLL_SECONDS)
-    assert client.async_get_run_feed.await_count == 7
-    assert hass.states.get(HEATER_ENTITY).state == "unknown"
-    await poll_again(hass, freezer)
-    assert client.async_get_run_feed.await_count == 8, "back to every five minutes"
-    assert cursors(client) == [None] + ["6"] * 7
+    asked.side_effect = None
+    await poll(hass, freezer, client, seconds=RUNS_SLOWEST_POLL_SECONDS)
+    await poll(hass, freezer, client)
+    assert asked.await_count == 8, "back to every five minutes"
 
 
-async def test_it_never_asks_sooner_than_five_minutes_whatever_the_answer_says(
+@pytest.mark.parametrize(
+    ("given", "too_soon", "then"),
+    [
+        (answer(poll=5), RUNS_POLL_SECONDS - 60, 60),
+        (answer(poll=86400), RUNS_SLOWEST_POLL_SECONDS - 60, 60),
+        # Nothing that runs: every half hour.
+        (answer(sources=[]), RUNS_IDLE_POLL_SECONDS - 60, 60),
+        # A Tag Historian without the endpoint: once an hour.
+        (None, RUNS_SLOWEST_POLL_SECONDS - 60, 60),
+    ],
+)
+async def test_how_often_it_asks_is_bounded(
+    hass: HomeAssistant, freezer, given, too_soon: int, then: int
+) -> None:
+    _, client = await set_up(hass, given)
+    await poll(hass, freezer, client, seconds=too_soon)
+    assert client.async_get_finished_runs.await_count == 1
+    await poll(hass, freezer, client, seconds=then)
+    assert client.async_get_finished_runs.await_count == 2
+
+
+async def test_an_older_tag_historian_adds_nothing_and_one_rolled_back_takes_nothing_away(
     hass: HomeAssistant, freezer
 ) -> None:
-    entry = make_entry(hass)
-    client = make_client()
-    client.async_get_run_feed.return_value = answer("6", reset=True, poll=5)
-    await set_up(hass, entry, client)
-
-    await poll_again(hass, freezer, 150)
-    assert client.async_get_run_feed.await_count == 1
-    await poll_again(hass, freezer, 150)
-    assert client.async_get_run_feed.await_count == 2
-
-    # An answer that asks for longer is given longer, up to the hour.
-    client.async_get_run_feed.return_value = answer("6", poll=86400)
-    await poll_again(hass, freezer)
-    assert client.async_get_run_feed.await_count == 3
-    await poll_again(hass, freezer, 3000)
-    assert client.async_get_run_feed.await_count == 3
-    await poll_again(hass, freezer, 600)
-    assert client.async_get_run_feed.await_count == 4
-
-
-async def test_an_answer_that_says_there_is_more_is_followed_at_once_a_few_times_at_most(
-    hass: HomeAssistant, freezer
-) -> None:
-    entry = make_entry(hass)
-    client = make_client()
-    client.async_get_run_feed.return_value = answer("6", reset=True)
-    await set_up(hass, entry, client)
-    events = fired(hass, HEATER_ENTITY)
-
-    client.async_get_run_feed.side_effect = [
-        answer("7", said(), more=True),
-        answer("8", said("revised"), more=False),
-    ]
-    await poll_again(hass, freezer)
-    assert cursors(client) == [None, "6", "7"]
-    assert [state.attributes["event_type"] for state in events] == ["run_finished", "run_revised"]
-
-    client.async_get_run_feed.reset_mock()
-    client.async_get_run_feed.side_effect = None
-    client.async_get_run_feed.return_value = answer("8", more=True)
-    await poll_again(hass, freezer)
-    assert client.async_get_run_feed.await_count == RUNS_MOST_PAGES, "the rest waits for the next poll"
-
-
-async def test_a_tag_historian_without_the_feed_is_asked_once_an_hour_and_fires_nothing(
-    hass: HomeAssistant, freezer
-) -> None:
-    entry = make_entry(hass)
-    client = make_client()
-    client.async_get_run_feed.return_value = None
-
-    await set_up(hass, entry, client)
-
+    entry, client = await set_up(hass, None)
     assert hass.states.async_entity_ids("event") == []
-    await poll_again(hass, freezer, 3000)
-    assert client.async_get_run_feed.await_count == 1
-    await poll_again(hass, freezer, 600)
-    assert client.async_get_run_feed.await_count == 2
+
+    client.async_get_finished_runs.return_value = answer()
+    await reload(hass, entry, client)
+    client.async_get_finished_runs.return_value = None
+    await poll(hass, freezer, client)
+    assert hass.states.get(HEATER_ENTITY).state == "unknown", "not named is not the same as gone"
 
 
-async def test_a_feed_that_goes_away_leaves_the_entities_as_they_were(
-    hass: HomeAssistant, freezer
-) -> None:
-    entry = make_entry(hass)
-    client = make_client()
-    client.async_get_run_feed.return_value = answer("6", reset=True)
-    await set_up(hass, entry, client)
-
-    client.async_get_run_feed.return_value = None
-    await poll_again(hass, freezer)
-
-    assert er.async_get(hass).async_get(HEATER_ENTITY) is not None, "not named is not the same as gone"
-    assert hass.states.get(HEATER_ENTITY).state == "unknown"
-
-
-# ---- An entry of the answer -----------------------------------------------------
+# ---- An entry of the answer ------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
     "changes",
     [
-        {"kind": "started"},
-        {"kind": None},
-        {"runId": ""},
-        {"runId": 7},
-        {"loadId": None},
+        {"id": ""},
+        {"id": 7},
+        {"sourceId": None},
         {"startAt": "yesterday"},
         {"endAt": None},
         {"startAt": "2026-12-13T09:30:00Z", "endAt": "2026-12-13T08:30:00Z"},
     ],
 )
-def test_an_entry_without_what_every_event_has_is_left_out(changes: dict) -> None:
-    assert parse_event(said(**changes)) is None
+def test_a_run_without_what_every_run_has_is_left_out(changes: dict) -> None:
+    assert parse_run(ran(**changes)) is None
 
 
-def test_an_entry_that_is_not_an_object_is_left_out() -> None:
-    assert parse_event("finished") is None
-    assert parse_event(None) is None
-    assert parse_load(None) is None
-    assert parse_load({"loadId": HEATER, "name": "  "}) is None
-    assert parse_load({"name": "Water heater"}) is None
-
-
-def test_an_entry_is_read_as_it_was_answered_and_what_is_not_known_is_left_out() -> None:
-    event = parse_event(said())
-    assert event.event_type == "run_finished"
-    assert event.load_id == HEATER
-    assert event.duration == 3600.0
-    assert event.energy_kwh == 2.4
-
-    # A series that is not in W, kW or MW has no energy in kWh; a word for the
-    # end this version does not know is not passed on as if it were known.
-    other = parse_event(
-        said(energyKwh=None, end="guessed", endClear="yes", durationSeconds=None, runId=RUN.upper())
-    )
-    assert other.energy_kwh is None
-    assert other.end_kind is None
-    assert other.end_clear is None
-    assert other.duration == 3600.0, "from its start and end"
-    assert other.run_id == RUN
-    assert "energy_kwh" not in other.attributes()
-    assert "end_kind" not in other.attributes()
-    assert parse_event(said(energyKwh=True)).energy_kwh is None, "true is not a measurement"
+def test_an_entry_that_is_not_one_is_left_out() -> None:
+    assert parse_run("finished") is None
+    assert parse_source(None) is None
+    assert parse_source({**heater(), "name": "  "}) is None
+    assert parse_source({**heater(), "kind": "something later"}) is None
+    assert parse_run(ran(energyKwh=True)).energy_kwh is None, "true is not a measurement"
 
 
 async def test_one_unreadable_entry_does_not_take_the_others_with_it(
     hass: HomeAssistant, freezer
 ) -> None:
-    entry = make_entry(hass)
-    client = make_client()
-    client.async_get_run_feed.return_value = answer("6", reset=True)
-    await set_up(hass, entry, client)
-    events = fired(hass, HEATER_ENTITY)
+    _, client = await set_up(hass, answer())
+    events = fired(hass)
 
-    client.async_get_run_feed.return_value = answer(
-        "9", said(endAt=None), "nonsense", said(run_id=OTHER_RUN)
-    )
-    await poll_again(hass, freezer)
+    await poll(hass, freezer, client, answer(ran(endAt=None), "nonsense", second()))
 
     assert [state.attributes["run_id"] for state in events] == [OTHER_RUN]
 
 
 def test_the_event_types_are_the_ones_every_language_names() -> None:
-    import json
-    from pathlib import Path
-
     translations = Path(__file__).parent.parent / "custom_components" / DOMAIN / "translations"
     for path in sorted(translations.glob("*.json")):
-        words = json.loads(path.read_text(encoding="utf-8"))["entity"]["event"]["load_run"]
+        words = json.loads(path.read_text(encoding="utf-8"))["entity"]["event"]["run"]
         assert "{name}" in words["name"], path.name
-        assert set(words["state_attributes"]["event_type"]["state"]) == set(EVENT_TYPES.values()), path.name
-        assert set(words["state_attributes"]["end_kind"]["state"]) == {"step", "ramp", "floor", "set"}, path.name
+        assert set(words["state_attributes"]["event_type"]["state"]) == set(EVENT_TYPES), path.name
 
 
-# ---- The request ---------------------------------------------------------------------
+# ---- The request -------------------------------------------------------------------------
 
 
 @pytest.fixture
@@ -834,73 +726,61 @@ def client(hass: HomeAssistant, aioclient_mock) -> TagHistorianClient:
     )
 
 
-async def test_the_first_request_has_no_cursor_and_the_key_the_readings_are_sent_with(
+async def test_the_request_has_the_key_the_readings_are_sent_with_and_the_tag_of_the_answer_before(
     client, aioclient_mock
 ) -> None:
-    aioclient_mock.get(f"{FEED_URL}?limit=200", json=answer("6", reset=True))
+    body = answer(ran()).body
+    aioclient_mock.get(RUNS_URL, json=body, headers={"ETag": 'W/"one"'})
 
-    got = await client.async_get_run_feed(None)
+    got = await client.async_get_finished_runs(None)
 
-    assert got["cursor"] == "6"
-    method, url, _, headers = aioclient_mock.mock_calls[0]
-    assert method == "GET"
-    assert url.path == "/api/loads/runs/feed"
-    assert "cursor" not in url.query
+    assert got == FinishedRunsAnswer(body, 'W/"one"')
+    headers = aioclient_mock.mock_calls[0][3]
     assert headers["Authorization"] == "Token not-a-real-key"
+    assert "If-None-Match" not in headers
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(RUNS_URL, status=304)
+    assert await client.async_get_finished_runs('W/"one"') == FinishedRunsAnswer(None, 'W/"one"')
+    assert aioclient_mock.mock_calls[0][3]["If-None-Match"] == 'W/"one"'
 
 
-async def test_a_later_request_sends_the_cursor_it_was_given(client, aioclient_mock) -> None:
-    aioclient_mock.get(f"{FEED_URL}?limit=200&cursor=6", json=answer("7", said()))
+async def test_a_404_is_a_tag_historian_without_the_endpoint(client, aioclient_mock) -> None:
+    aioclient_mock.get(RUNS_URL, status=404)
 
-    got = await client.async_get_run_feed("6")
-
-    assert got["events"][0]["runId"] == RUN
-    assert aioclient_mock.mock_calls[0][1].query["cursor"] == "6"
-
-
-async def test_a_404_is_a_tag_historian_without_the_feed(client, aioclient_mock) -> None:
-    aioclient_mock.get(f"{FEED_URL}?limit=200", status=404)
-
-    assert await client.async_get_run_feed(None) is None
-
-
-@pytest.mark.parametrize("status", [429, 500, 502, 503])
-async def test_any_other_refusal_is_a_read_that_failed(client, aioclient_mock, status) -> None:
-    aioclient_mock.get(f"{FEED_URL}?limit=200", status=status)
-
-    with pytest.raises(TagHistorianConnectionError):
-        await client.async_get_run_feed(None)
-
-
-async def test_a_rejected_key_is_said_to_be_one(client, aioclient_mock) -> None:
-    aioclient_mock.get(f"{FEED_URL}?limit=200", status=401)
-
-    with pytest.raises(TagHistorianAuthError):
-        await client.async_get_run_feed(None)
+    assert await client.async_get_finished_runs(None) is None
 
 
 @pytest.mark.parametrize(
-    "body",
+    ("status", "error"),
     [
-        [],
-        {"error": "x"},
-        {"cursor": "6", "loads": [], "events": None},
-        {"cursor": "", "loads": [], "events": []},
-        {"cursor": 6, "loads": [], "events": []},
-        {"cursor": "6", "events": []},
+        (401, TagHistorianAuthError),
+        (304, TagHistorianConnectionError),
+        (429, TagHistorianConnectionError),
+        (503, TagHistorianConnectionError),
     ],
 )
-async def test_an_answer_that_is_not_the_feed_is_a_read_that_failed(
+async def test_any_other_refusal_is_a_read_that_failed(
+    client, aioclient_mock, status, error
+) -> None:
+    aioclient_mock.get(RUNS_URL, status=status)
+
+    with pytest.raises(error):
+        await client.async_get_finished_runs(None)
+
+
+@pytest.mark.parametrize("body", [[], {"error": "x"}, {"sources": [], "runs": None}, {"runs": []}])
+async def test_an_answer_that_is_not_the_list_is_a_read_that_failed(
     client, aioclient_mock, body
 ) -> None:
-    aioclient_mock.get(f"{FEED_URL}?limit=200", json=body)
+    aioclient_mock.get(RUNS_URL, json=body)
 
     with pytest.raises(TagHistorianConnectionError):
-        await client.async_get_run_feed(None)
+        await client.async_get_finished_runs(None)
 
 
 async def test_a_page_in_place_of_json_is_a_read_that_failed(client, aioclient_mock) -> None:
-    aioclient_mock.get(f"{FEED_URL}?limit=200", text="<html>Sign in</html>")
+    aioclient_mock.get(RUNS_URL, text="<html>Sign in</html>")
 
     with pytest.raises(TagHistorianConnectionError):
-        await client.async_get_run_feed(None)
+        await client.async_get_finished_runs(None)
