@@ -468,12 +468,31 @@ async def test_the_readme_automation_tells_of_a_freezer_that_is_unusually_warm_a
     await poll_again(hass, freezer)
     await poll_again(hass, freezer)
 
-    assert told == [
-        {
-            "title": "The freezer is unusually warm",
-            "message": "-11.3 °C last hour. Normal then is -19.5 to -17.0.",
-        }
-    ]
+    message = {
+        "title": "The freezer is unusually warm",
+        "message": "-11.3 °C last hour. Normal then is -19.5 to -17.0.",
+    }
+    assert told == [message]
+
+    # A read that fails, and a restart, are no new freezer: it is told once.
+    client.async_get_unusual_now.side_effect = TagHistorianConnectionError("away")
+    await poll_again(hass, freezer)
+    assert hass.states.get("binary_sensor.freezer_temperature_unusual").state == "unavailable"
+    client.async_get_unusual_now.side_effect = None
+    await poll_again(hass, freezer, 2 * UNUSUAL_POLL_SECONDS)
+    assert hass.states.get("binary_sensor.freezer_temperature_unusual").state == "on"
+    with patch(CLIENT_PATH, return_value=client):
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+    assert hass.states.get("binary_sensor.freezer_temperature_unusual").state == "on"
+    assert told == [message]
+
+    # Normal, and warm again, is.
+    client.async_get_unusual_now.return_value = answer(normal)
+    await poll_again(hass, freezer)
+    client.async_get_unusual_now.return_value = answer(warm)
+    await poll_again(hass, freezer)
+    assert told == [message, message]
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
 

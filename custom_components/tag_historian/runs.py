@@ -23,8 +23,9 @@ left out.
 
 A RUN IS FIRED ONCE. What was compared is saved before anything is fired: a
 Home Assistant that stops in between has lost those events rather than fired
-them twice after the restart. The first answer of all fires nothing, and so
-does the first that names a load: what it did before is not news.
+them twice after the restart. What a load did before it was first named here is
+not news, whenever the answer comes to list it: when each was first named is
+kept too, and only a run that ended after that is fired.
 
 NEVER IN THE WAY OF THE READINGS. The first read is a background task, so
 setup does not wait for it; the runs are asked for every five minutes at the
@@ -95,6 +96,8 @@ class Source:
     # under the names before: renamed, or continued by a new plug's series, it
     # is the same machine, with the same entity and the same runs.
     former: tuple[str, ...] = ()
+    # When an answer first named it here. A run that ended before is not news.
+    since: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -177,6 +180,7 @@ def parse_source(raw: Any) -> Source | None:
         tag,
         _time(raw.get("completeTo")),
         tuple(f.lower() for f in map(_text, former if isinstance(former, list) else []) if f),
+        _time(raw.get("since")),
     )
 
 
@@ -229,7 +233,6 @@ def renamed(before: Iterable[str], sources: dict[str, Source]) -> dict[str, str]
 
 def compare(
     known: Iterable[Run],
-    sources_before: Iterable[str],
     sources: dict[str, Source],
     listed: Iterable[Run],
     complete_from: datetime,
@@ -237,7 +240,10 @@ def compare(
 ) -> tuple[dict[str, Run], list[RunEvent]]:
     """What to keep after an answer, and what to fire for it, oldest end first.
 
-    ``known`` is what the answers before left. A run missing from this one is
+    ``known`` is what the answers before left. A run is news when it ended after
+    its source was first named here (``since``), however late it is listed: the
+    hourly pass, a sweep under way or a machine that could not be read at first
+    brings runs from before that later on. A run missing from this one is
     taken to be the run of the same load that overlaps it in time, when there
     is one: found again at another start, it has another id. That is said only
     when it is another run than was fired. A run that overlaps one that is known
@@ -248,7 +254,6 @@ def compare(
     and ended before its source's ``complete_to``.
     """
     before = {run.run_id: run for run in known if run.source_id in sources}
-    old_sources = set(sources_before)
     now_listed = {run.run_id: run for run in listed if run.source_id in sources}
     missing = [run for run in before.values() if run.run_id not in now_listed]
     replaced: set[str] = set()
@@ -309,7 +314,8 @@ def compare(
                 events.append(RunEvent(REVISED, run, replaces=part_of.run_id))
             continue
 
-        news = run.source_id in old_sources and now - run.end <= FIRED_WITHIN
+        since = sources[run.source_id].since
+        news = since is not None and since < run.end and now - run.end <= FIRED_WITHIN
         keep[run.run_id] = replace(run, fired=news)
         if news:
             events.append(RunEvent(FINISHED, run))
@@ -400,6 +406,7 @@ class FinishedRuns(DataUpdateCoordinator[dict[str, Source]]):
                     "name": s.name,
                     "tagName": s.tag,
                     "formerIds": list(s.former),
+                    "since": None if s.since is None else s.since.isoformat(),
                 }
                 for _, s in sorted(sources.items())
             ],
@@ -510,18 +517,23 @@ class FinishedRuns(DataUpdateCoordinator[dict[str, Source]]):
             for source in map(parse_source, answer.body.get("sources") or [])
             if source is not None
         }
+        now = dt_util.utcnow()
         listed = [run for run in map(parse_run, answer.body.get("runs") or []) if run is not None]
         moved = renamed(self._known, sources)
+        # By the id each has now. One seen for the first time is seen from here on.
+        since = {moved.get(key, key): source.since for key, source in self._known.items()}
+        sources = {
+            key: replace(source, since=since.get(key) or now) for key, source in sources.items()
+        }
         runs, events = compare(
             [
                 replace(run, source_id=moved.get(run.source_id, run.source_id))
                 for run in self._runs.values()
             ],
-            [moved.get(source_id, source_id) for source_id in self._known],
             sources,
             listed,
             complete_from,
-            dt_util.utcnow(),
+            now,
         )
 
         # Saved before anything is fired: see "A RUN IS FIRED ONCE" above.

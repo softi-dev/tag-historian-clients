@@ -160,11 +160,14 @@ What this integration has that the built-in one does not:
   connection or Home Assistant goes
   away](#when-the-connection-or-home-assistant-goes-away).
 
-What it does **not** do: read data back out of Tag Historian, replace the
-recorder, or keep attributes as history. It is a one-way export of entity
-states - each with the entity's friendly name and unit, so the series is called
-what Home Assistant calls it and its readings carry their unit, and with its
-state class, so a meter is a meter in Tag Historian too.
+What it does **not** do: bring readings back from Tag Historian into Home
+Assistant, replace the recorder, or keep attributes as history. What comes back
+is [when a run finished](#tell-me-when-the-washing-machine-is-done) and [whether
+an hour was unusual](#tell-me-when-the-freezer-is-unusually-warm), from version
+2026.17.0. Your entities' states are exported one way - each with the entity's
+friendly name and unit, so the series is called what Home Assistant calls it and
+its readings carry their unit, and with its state class, so a meter is a meter
+in Tag Historian too.
 
 ## Install
 
@@ -741,7 +744,7 @@ How soon, and how sure:
 - **Each run by itself.** A load that switches on and off through a heating
   period fires every time. A run that ended only because its readings stopped
   is not fired, and neither is a machine that is only on or off, without a
-  power. At most 20 machines get an entity.
+  power. At most 20 machines get an entity: those whose watts were set first.
 - **What it costs.** One small question every five minutes - every half hour
   while there is no load and no machine - and none of your readings
   allowance. While nothing has changed the answer is empty.
@@ -772,6 +775,7 @@ automation:
     triggers:
       - trigger: state
         entity_id: binary_sensor.freezer_temperature_unusual
+        from: "off"
         to: "on"
     conditions:
       - "{{ trigger.to_state.attributes.side == 'above' }}"
@@ -804,7 +808,11 @@ of your own on the temperature itself as well.
 - **Never a guess.** When the latest hour was not judged the sensor is
   **unavailable**, not left at what it last said: too few readings, weather
   that had not arrived, a Tag Historian that could not be reached, or one that
-  has just restarted. Coming back to **on** runs the automation again.
+  has just restarted. The automation above tells you once, when the sensor
+  goes from **off** to **on**: `from: "off"` keeps it from telling you again
+  when the sensor comes back to **on**. So a freezer that turned warm while the
+  sensor was unavailable is not told of; look at the sensor, or leave that
+  line out and be told at each return.
 - **One hour, not the alert.** Tag Historian's own Unusual alert waits for
   three such hours in a row. To wait here too, put `for:` on the trigger.
 - **It follows the Unusual alert's settings.** Turn that alert off for a

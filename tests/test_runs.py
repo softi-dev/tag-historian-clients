@@ -161,12 +161,21 @@ def make_entry(hass: HomeAssistant, entities: list[str] | None = None) -> MockCo
     return entry
 
 
-async def set_up(hass: HomeAssistant, first: FinishedRunsAnswer | None):
-    """An entry whose first answer is ``first``."""
+# Set up here unless a test says otherwise: before every run of the answers.
+SET_UP_AT = datetime(2026, 12, 13, 8, 0, tzinfo=UTC)
+
+
+async def set_up(
+    hass: HomeAssistant, first: FinishedRunsAnswer | None, at: datetime = SET_UP_AT
+):
+    """An entry whose first answer is ``first``, given at ``at``."""
     entry = make_entry(hass)
     client = make_client()
     client.async_get_finished_runs.return_value = first
-    with patch(CLIENT_PATH, return_value=client):
+    with (
+        patch(CLIENT_PATH, return_value=client),
+        patch("custom_components.tag_historian.runs.dt_util.utcnow", return_value=at),
+    ):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.LOADED
@@ -222,16 +231,18 @@ def _run(run_id: str, start: float, end: float, **changes) -> Run:
     return Run(run_id, HEATER, NOW - timedelta(hours=start), NOW - timedelta(hours=end), **values)
 
 
-def _compare(known, listed, *, complete_to: float | None = 0.25, seen_before: bool = True):
+def _compare(known, listed, *, complete_to: float | None = 0.25, since: float = 24):
+    """An answer against what was known, of a heater first named ``since`` hours before NOW."""
     source = Source(
         HEATER,
         "load",
         "Water heater",
         POWER,
         None if complete_to is None else NOW - timedelta(hours=complete_to),
+        since=NOW - timedelta(hours=since),
     )
     keep, events = compare(
-        known, [HEATER] if seen_before else [], {HEATER: source}, listed, NOW - timedelta(hours=48), NOW
+        known, {HEATER: source}, listed, NOW - timedelta(hours=48), NOW
     )
     return keep, [(event.event_type, event.run.run_id, event.replaces) for event in events]
 
@@ -243,10 +254,16 @@ def test_a_new_run_is_finished_once() -> None:
 
 
 def test_what_a_source_did_before_it_was_first_seen_is_not_news_then_or_later() -> None:
-    keep, events = _compare([], [_run("a", 2, 1)], seen_before=False)
+    keep, events = _compare([], [_run("a", 2, 1)], since=0)
     assert events == []
     assert _compare(keep.values(), [_run("a", 2, 0.5)])[1] == [], "nor when it is found otherwise"
     assert _compare(keep.values(), [])[1] == [], "nor when it is gone"
+
+
+def test_a_run_from_before_the_source_was_first_seen_is_not_news_when_it_is_first_listed_later() -> None:
+    keep, events = _compare([], [_run("a", 2, 1), _run("b", 0.9, 0.2)], since=0.5)
+    assert events == [(FINISHED, "b", None)]
+    assert not keep["a"].fired
 
 
 def test_a_run_first_seen_half_a_day_late_is_not_fired() -> None:
@@ -324,7 +341,8 @@ async def test_a_load_and_a_machine_have_an_event_entity_and_a_finished_run_is_f
     hass: HomeAssistant, freezer
 ) -> None:
     both = [heater(), washer()]
-    entry, client = await set_up(hass, answer(second(), sources=both))
+    earlier = ran(OTHER_RUN, startAt="2026-12-13T07:00:00Z", endAt="2026-12-13T07:45:00Z")
+    entry, client = await set_up(hass, answer(earlier, sources=both))
 
     state = hass.states.get(HEATER_ENTITY)
     assert state.state == "unknown", "nothing from before the integration asked is fired"
@@ -334,7 +352,7 @@ async def test_a_load_and_a_machine_have_an_event_entity_and_a_finished_run_is_f
     registered = er.async_get(hass).async_get(HEATER_ENTITY)
     assert registered.unique_id == f"{entry.entry_id}_run_{HEATER}"
 
-    await poll(hass, freezer, client, answer(second(), ran(source_id=WASHER), sources=both))
+    await poll(hass, freezer, client, answer(earlier, ran(source_id=WASHER), sources=both))
 
     attributes = hass.states.get(WASHER_ENTITY).attributes
     assert attributes["event_type"] == "run_finished"
@@ -346,6 +364,26 @@ async def test_a_load_and_a_machine_have_an_event_entity_and_a_finished_run_is_f
     assert attributes["end_clear"] is True
     assert "replaces" not in attributes
     assert hass.states.get(HEATER_ENTITY).state == "unknown"
+
+
+@pytest.mark.parametrize("first", [None, "2026-12-13T09:55:00Z"], ids=["being gone through", "complete"])
+async def test_a_run_from_before_setup_that_a_later_answer_is_the_first_to_list_is_not_fired(
+    hass: HomeAssistant, freezer, first
+) -> None:
+    # The hourly pass had not stored it, or the readings were being gone through.
+    entry, client = await set_up(hass, answer(sources=[heater(complete_to=first)]), at=NOW)
+    events = fired(hass)
+
+    await poll(hass, freezer, client, answer(ran()))
+    await reload(hass, entry, client)
+    assert events == []
+
+    # One that ended after setup is, also when Home Assistant was away in between.
+    after = ran(OTHER_RUN, startAt="2026-12-13T10:13:00Z", endAt="2026-12-13T10:16:00Z")
+    client.async_get_finished_runs.return_value = answer(ran(), after)
+    freezer.tick(timedelta(seconds=30))
+    await reload(hass, entry, client)
+    assert [state.attributes["run_id"] for state in events] == [OTHER_RUN]
 
 
 async def test_a_run_is_fired_once_and_later_as_what_it_became(hass: HomeAssistant, freezer) -> None:
@@ -492,7 +530,7 @@ async def test_a_machine_whose_series_is_renamed_keeps_its_entity_and_its_automa
         # The answer was saved, and Home Assistant stopped before the registry was changed.
         assert await hass.config_entries.async_unload(entry.entry_id)
         saved = hass_storage[STORAGE_KEY_RUNS.format(entry_id=entry.entry_id)]["data"]
-        saved["sources"] = [laundry()]
+        saved["sources"] = [{**laundry(), "since": saved["sources"][0]["since"]}]
         saved["runs"] = [{**same, "fired": True}]
         client.async_get_finished_runs.return_value = answer(same, sources=[laundry()])
         with patch(CLIENT_PATH, return_value=client):
@@ -538,7 +576,8 @@ async def test_a_load_first_named_with_its_runs_gets_its_entity_and_fires_only_t
     await poll(hass, freezer, client, answer(ran()), RUNS_IDLE_POLL_SECONDS)
     assert hass.states.get(HEATER_ENTITY).state == "unknown"
 
-    await poll(hass, freezer, client, answer(ran(), second()))
+    after = ran(OTHER_RUN, startAt="2026-12-13T10:43:00Z", endAt="2026-12-13T10:46:00Z")
+    await poll(hass, freezer, client, answer(ran(), second(id=THIRD_RUN), after))
     assert [state.attributes["run_id"] for state in events] == [OTHER_RUN]
 
 
