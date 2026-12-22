@@ -734,6 +734,10 @@ How soon, and how sure:
   change it on the Loads page. `run_revised` then says what holds now, and
   `run_withdrawn` that it is no run any more. An automation that asks for
   `run_finished`, as the one above, sees neither.
+- **A blip is a run too.** A machine that goes above its watts for a moment has
+  had a run, and the message says 0 min. To hear only of real programmes, add a
+  condition to the automation, for ten minutes or more:
+  `"{{ trigger.to_state.attributes.duration >= 600 }}"`.
 - **Each run by itself.** A load that switches on and off through a heating
   period fires every time. A run that ended only because its readings stopped
   is not fired, and neither is a machine that is only on or off, without a
@@ -807,7 +811,8 @@ of your own on the temperature itself as well.
   series on Tag Historian's Alarms page, or for the account, and the sensor is
   unavailable from the next hourly check.
 - **What it costs.** One question every ten minutes while a sensor is enabled,
-  otherwise one an hour, and none of your readings allowance.
+  otherwise one an hour, and none of your readings allowance. So the first
+  sensor can take up to an hour to be listed after Tag Historian has judged.
 - The entity id is the entity's own with `_unusual` after it, in every
   language. A sensor goes away when you stop sending its entity.
 
