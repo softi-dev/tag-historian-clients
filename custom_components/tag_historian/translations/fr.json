@@ -280,6 +280,97 @@
     }
   },
   "entity": {
+    "binary_sensor": {
+      "unusual": {
+        "name": "Inhabituel : {name}",
+        "state_attributes": {
+          "value": {
+            "name": "Valeur de l’heure"
+          },
+          "unit": {
+            "name": "Unité"
+          },
+          "low": {
+            "name": "Inhabituel en dessous de"
+          },
+          "high": {
+            "name": "Inhabituel au-dessus de"
+          },
+          "normal_low": {
+            "name": "Plage normale de"
+          },
+          "normal_high": {
+            "name": "Plage normale à"
+          },
+          "hour": {
+            "name": "Heure évaluée, de"
+          },
+          "hour_end": {
+            "name": "Heure évaluée, à"
+          },
+          "side": {
+            "name": "Côté",
+            "state": {
+              "above": "Au-dessus",
+              "below": "En dessous"
+            }
+          },
+          "reasons": {
+            "name": "Évaluée selon"
+          },
+          "held": {
+            "name": "Inchangé depuis avant l’heure"
+          },
+          "outdoor_temperature": {
+            "name": "Température extérieure"
+          }
+        }
+      }
+    },
+    "event": {
+      "load_run": {
+        "name": "Cycles : {name}",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "run_finished": "Cycle terminé",
+              "run_revised": "Cycle révisé",
+              "run_withdrawn": "Cycle retiré"
+            }
+          },
+          "run_id": {
+            "name": "Cycle"
+          },
+          "start": {
+            "name": "Début"
+          },
+          "end": {
+            "name": "Fin"
+          },
+          "duration": {
+            "name": "Durée (s)"
+          },
+          "energy_kwh": {
+            "name": "Énergie (kWh)"
+          },
+          "end_kind": {
+            "name": "Fin détectée par",
+            "state": {
+              "step": "Une baisse égale à la hausse du départ",
+              "ramp": "La puissance a décru",
+              "floor": "La série est passée sous la puissance de l’appareil",
+              "set": "Fixée par une personne"
+            }
+          },
+          "end_clear": {
+            "name": "Fin nette"
+          },
+          "replaces": {
+            "name": "Remplace le cycle"
+          }
+        }
+      }
+    },
     "sensor": {
       "history_import": {
         "state": {

@@ -280,6 +280,97 @@
     }
   },
   "entity": {
+    "binary_sensor": {
+      "unusual": {
+        "name": "Ungewöhnlich: {name}",
+        "state_attributes": {
+          "value": {
+            "name": "Wert der Stunde"
+          },
+          "unit": {
+            "name": "Einheit"
+          },
+          "low": {
+            "name": "Ungewöhnlich unter"
+          },
+          "high": {
+            "name": "Ungewöhnlich über"
+          },
+          "normal_low": {
+            "name": "Normalbereich von"
+          },
+          "normal_high": {
+            "name": "Normalbereich bis"
+          },
+          "hour": {
+            "name": "Beurteilte Stunde, von"
+          },
+          "hour_end": {
+            "name": "Beurteilte Stunde, bis"
+          },
+          "side": {
+            "name": "Seite",
+            "state": {
+              "above": "Darüber",
+              "below": "Darunter"
+            }
+          },
+          "reasons": {
+            "name": "Beurteilt nach"
+          },
+          "held": {
+            "name": "Unverändert seit vor der Stunde"
+          },
+          "outdoor_temperature": {
+            "name": "Außentemperatur"
+          }
+        }
+      }
+    },
+    "event": {
+      "load_run": {
+        "name": "Läufe: {name}",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "run_finished": "Lauf beendet",
+              "run_revised": "Lauf geändert",
+              "run_withdrawn": "Lauf zurückgenommen"
+            }
+          },
+          "run_id": {
+            "name": "Lauf"
+          },
+          "start": {
+            "name": "Beginn"
+          },
+          "end": {
+            "name": "Ende"
+          },
+          "duration": {
+            "name": "Dauer (s)"
+          },
+          "energy_kwh": {
+            "name": "Energie (kWh)"
+          },
+          "end_kind": {
+            "name": "Ende erkannt durch",
+            "state": {
+              "step": "Abfall passend zum Einschalten",
+              "ramp": "Leistung lief aus",
+              "floor": "Reihe fiel unter die Leistung des Verbrauchers",
+              "set": "Von einer Person gesetzt"
+            }
+          },
+          "end_clear": {
+            "name": "Ende eindeutig"
+          },
+          "replaces": {
+            "name": "Ersetzt Lauf"
+          }
+        }
+      }
+    },
     "sensor": {
       "history_import": {
         "state": {

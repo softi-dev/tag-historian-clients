@@ -1,6 +1,6 @@
 """The Tag Historian integration.
 
-Three loops share one HTTP client:
+Five loops share one HTTP client:
 
     push    - async_track_state_change_event on exactly the selected entities,
               buffered, flushed to POST /api/v2/write; the buffer is saved
@@ -16,6 +16,14 @@ Three loops share one HTTP client:
               its last screen says so, by the repair card that offers it to
               an older entry, from the options dialog, or by the
               tag_historian.import_history action
+    unusual - a ten-minute poll of GET /api/alerts/unusual/now, started by the
+              binary_sensor platform and never waited for: how each tag's
+              latest finished hour lay against its normal range, shown as
+              a binary sensor per entity (see unusual.py, binary_sensor.py)
+    runs    - a five-minute poll of GET /api/loads/runs/feed, started by the
+              event platform and never waited for: the runs Tag Historian
+              found of the account's loads, each fired once as an event on
+              the load's event entity (see runs.py, event.py)
 
 and one listener, for the whole integration rather than any one entry: the
 entity registry, so an entity renamed in Home Assistant is followed rather than
@@ -76,6 +84,7 @@ from .const import (
     SERVICE_IMPORT_HISTORY,
     STORAGE_KEY_FORWARDER,
     STORAGE_KEY_IMPORT,
+    STORAGE_KEY_RUNS,
     STORAGE_VERSION,
 )
 from .coordinator import QuotaCoordinator
@@ -100,7 +109,7 @@ from .repairs import (
 from .replacements import async_forget_replacements, async_start_replacement_watch
 from .words import async_load_words
 
-PLATFORMS: list[Platform] = [Platform.SENSOR]
+PLATFORMS: list[Platform] = [Platform.BINARY_SENSOR, Platform.EVENT, Platform.SENSOR]
 
 # Not the numbers that were asked for, but an answer: Tag Historian, or what
 # stands in front of it, was reached and did not refuse the key.
@@ -613,7 +622,8 @@ async def async_remove_entry(
     An issue whose config entry no longer exists cannot be fixed and cannot be
     dismissed by fixing it, so removing the entry has to remove them too. The
     saved buffer and import progress belong to an account that is no longer
-    set up here; a re-added account must not send them.
+    set up here; a re-added account must not send them. Where the feed of the
+    loads' runs was read to goes too: a re-added account starts from now.
     """
     async_clear_write_issues(hass, entry)
     async_clear_renamed_issues(hass, entry)
@@ -624,5 +634,5 @@ async def async_remove_entry(
     # account being removed and re-added, which is a different account's worth
     # of history as far as anybody reading them is concerned.
     hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
-    for key in (STORAGE_KEY_FORWARDER, STORAGE_KEY_IMPORT):
+    for key in (STORAGE_KEY_FORWARDER, STORAGE_KEY_IMPORT, STORAGE_KEY_RUNS):
         await _store(hass, key, entry).async_remove()

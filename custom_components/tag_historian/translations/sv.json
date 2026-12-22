@@ -280,6 +280,97 @@
     }
   },
   "entity": {
+    "binary_sensor": {
+      "unusual": {
+        "name": "Ovanligt: {name}",
+        "state_attributes": {
+          "value": {
+            "name": "Timmens värde"
+          },
+          "unit": {
+            "name": "Enhet"
+          },
+          "low": {
+            "name": "Ovanligt under"
+          },
+          "high": {
+            "name": "Ovanligt över"
+          },
+          "normal_low": {
+            "name": "Normalt från"
+          },
+          "normal_high": {
+            "name": "Normalt till"
+          },
+          "hour": {
+            "name": "Bedömd timme, från"
+          },
+          "hour_end": {
+            "name": "Bedömd timme, till"
+          },
+          "side": {
+            "name": "Sida",
+            "state": {
+              "above": "Över",
+              "below": "Under"
+            }
+          },
+          "reasons": {
+            "name": "Bedömd efter"
+          },
+          "held": {
+            "name": "Oförändrat sedan före timmen"
+          },
+          "outdoor_temperature": {
+            "name": "Utetemperatur"
+          }
+        }
+      }
+    },
+    "event": {
+      "load_run": {
+        "name": "Körningar: {name}",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "run_finished": "Körning avslutad",
+              "run_revised": "Körning ändrad",
+              "run_withdrawn": "Körning återtagen"
+            }
+          },
+          "run_id": {
+            "name": "Körning"
+          },
+          "start": {
+            "name": "Startade"
+          },
+          "end": {
+            "name": "Slutade"
+          },
+          "duration": {
+            "name": "Längd (s)"
+          },
+          "energy_kwh": {
+            "name": "Energi (kWh)"
+          },
+          "end_kind": {
+            "name": "Slutet hittat genom",
+            "state": {
+              "step": "Ett fall som motsvarar starten",
+              "ramp": "Effekten klingade av",
+              "floor": "Serien föll under lastens effekt",
+              "set": "Satt av en person"
+            }
+          },
+          "end_clear": {
+            "name": "Tydligt slut"
+          },
+          "replaces": {
+            "name": "Ersätter körning"
+          }
+        }
+      }
+    },
     "sensor": {
       "history_import": {
         "state": {

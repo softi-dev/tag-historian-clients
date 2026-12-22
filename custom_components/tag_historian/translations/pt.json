@@ -280,6 +280,97 @@
     }
   },
   "entity": {
+    "binary_sensor": {
+      "unusual": {
+        "name": "Incomum: {name}",
+        "state_attributes": {
+          "value": {
+            "name": "Valor da hora"
+          },
+          "unit": {
+            "name": "Unidade"
+          },
+          "low": {
+            "name": "Incomum abaixo de"
+          },
+          "high": {
+            "name": "Incomum acima de"
+          },
+          "normal_low": {
+            "name": "Faixa normal de"
+          },
+          "normal_high": {
+            "name": "Faixa normal até"
+          },
+          "hour": {
+            "name": "Hora avaliada, de"
+          },
+          "hour_end": {
+            "name": "Hora avaliada, até"
+          },
+          "side": {
+            "name": "Lado",
+            "state": {
+              "above": "Acima",
+              "below": "Abaixo"
+            }
+          },
+          "reasons": {
+            "name": "Avaliada conforme"
+          },
+          "held": {
+            "name": "Sem mudança desde antes da hora"
+          },
+          "outdoor_temperature": {
+            "name": "Temperatura externa"
+          }
+        }
+      }
+    },
+    "event": {
+      "load_run": {
+        "name": "Ciclos: {name}",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "run_finished": "Ciclo terminado",
+              "run_revised": "Ciclo revisado",
+              "run_withdrawn": "Ciclo retirado"
+            }
+          },
+          "run_id": {
+            "name": "Ciclo"
+          },
+          "start": {
+            "name": "Início"
+          },
+          "end": {
+            "name": "Fim"
+          },
+          "duration": {
+            "name": "Duração (s)"
+          },
+          "energy_kwh": {
+            "name": "Energia (kWh)"
+          },
+          "end_kind": {
+            "name": "Fim detectado por",
+            "state": {
+              "step": "Uma queda igual à subida inicial",
+              "ramp": "A potência foi caindo",
+              "floor": "A série caiu abaixo da potência do aparelho",
+              "set": "Definido por uma pessoa"
+            }
+          },
+          "end_clear": {
+            "name": "Fim claro"
+          },
+          "replaces": {
+            "name": "Substitui o ciclo"
+          }
+        }
+      }
+    },
     "sensor": {
       "history_import": {
         "state": {

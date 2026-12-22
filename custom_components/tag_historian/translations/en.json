@@ -280,6 +280,97 @@
     }
   },
   "entity": {
+    "binary_sensor": {
+      "unusual": {
+        "name": "Unusual: {name}",
+        "state_attributes": {
+          "value": {
+            "name": "Value of the hour"
+          },
+          "unit": {
+            "name": "Unit"
+          },
+          "low": {
+            "name": "Unusual below"
+          },
+          "high": {
+            "name": "Unusual above"
+          },
+          "normal_low": {
+            "name": "Normal range from"
+          },
+          "normal_high": {
+            "name": "Normal range to"
+          },
+          "hour": {
+            "name": "Hour judged, from"
+          },
+          "hour_end": {
+            "name": "Hour judged, to"
+          },
+          "side": {
+            "name": "Side",
+            "state": {
+              "above": "Above",
+              "below": "Below"
+            }
+          },
+          "reasons": {
+            "name": "Judged by"
+          },
+          "held": {
+            "name": "Held from before the hour"
+          },
+          "outdoor_temperature": {
+            "name": "Outdoor temperature"
+          }
+        }
+      }
+    },
+    "event": {
+      "load_run": {
+        "name": "Runs: {name}",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "run_finished": "Run finished",
+              "run_revised": "Run revised",
+              "run_withdrawn": "Run withdrawn"
+            }
+          },
+          "run_id": {
+            "name": "Run"
+          },
+          "start": {
+            "name": "Started"
+          },
+          "end": {
+            "name": "Ended"
+          },
+          "duration": {
+            "name": "Duration (s)"
+          },
+          "energy_kwh": {
+            "name": "Energy (kWh)"
+          },
+          "end_kind": {
+            "name": "End found by",
+            "state": {
+              "step": "A fall matching its start",
+              "ramp": "Power ran down",
+              "floor": "The series fell below the load's draw",
+              "set": "Set by a person"
+            }
+          },
+          "end_clear": {
+            "name": "End clear"
+          },
+          "replaces": {
+            "name": "Replaces run"
+          }
+        }
+      }
+    },
     "sensor": {
       "history_import": {
         "state": {

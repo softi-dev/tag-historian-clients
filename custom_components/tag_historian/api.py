@@ -433,6 +433,15 @@ class QuotaSnapshot:
         return max(0, self.tag_limit - self.current_tag_count)
 
 
+# GET /api/alerts/unusual/now (unusual.py): the most one call asks for, which
+# is the most the endpoint gives, and where asking for more pages stops.
+UNUSUAL_PAGE = 1000
+UNUSUAL_MOST_TAGS = 20 * UNUSUAL_PAGE
+# The most events of the loads' runs asked for in one answer (runs.py): the
+# API's own most. An answer that says there is more is followed by another.
+RUN_FEED_PAGE = 200
+
+
 class TagHistorianClient:
     """Calls Tag Historian on behalf of one config entry."""
 
@@ -545,6 +554,115 @@ class TagHistorianClient:
             storage_limit_bytes=int(limits.get("storageLimitBytes", 0)),
             current_storage_bytes=int(limits.get("currentStorageBytes", 0)),
         )
+
+    async def async_get_unusual_now(self) -> dict[str, Any] | None:
+        """How the account's tags are now against their normal ranges (unusual.py).
+
+        ``GET /api/alerts/unusual/now``: for each tag whose latest finished
+        hour Tag Historian judged, whether it was unusual, with the hour, its
+        value and the limits. Any key that reads tags may ask - the Write key
+        this integration sends with included. One call for most accounts: the
+        answer is paged like ``/api/tags``, and a second page is asked for
+        only when the first says there is more.
+
+        None from a Tag Historian that does not have the endpoint (a 404):
+        nothing is wrong, there is just nothing to show.
+        """
+        first = await self._get_unusual_page(0)
+        if first is None:
+            return None
+        tags = list(first["tags"])
+        total = first.get("total")
+        while (
+            isinstance(total, int)
+            and not isinstance(total, bool)
+            and len(tags) < total
+            and len(tags) < UNUSUAL_MOST_TAGS
+        ):
+            page = await self._get_unusual_page(len(tags))
+            if page is None or not page["tags"]:
+                break
+            tags.extend(page["tags"])
+        return {**first, "tags": tags}
+
+    async def _get_unusual_page(self, skip: int) -> dict[str, Any] | None:
+        path = "/api/alerts/unusual/now"
+        try:
+            async with self._session.get(
+                self._base.join(URL(path)).update_query(
+                    {"skip": skip, "take": UNUSUAL_PAGE}
+                ),
+                headers=self._headers(),
+                timeout=aiohttp.ClientTimeout(
+                    total=self._answer_within, connect=HTTP_TIMEOUT_SECONDS
+                ),
+            ) as response:
+                if response.status == 404:
+                    return None
+                if response.status == 401:
+                    raise TagHistorianAuthError(path)
+                if response.status >= 400:
+                    raise TagHistorianConnectionError(f"{path} answered {response.status}")
+                try:
+                    answer = await response.json()
+                except (aiohttp.ContentTypeError, ValueError) as err:
+                    raise TagHistorianConnectionError(
+                        f"{path} answered something that is not JSON"
+                    ) from err
+        except (TimeoutError, aiohttp.ClientError) as err:
+            raise TagHistorianConnectionError(_no_answer(err, self._answer_within)) from err
+        if not isinstance(answer, dict) or not isinstance(answer.get("tags"), list):
+            raise TagHistorianConnectionError(f"{path} answered something else than its list")
+        return answer
+
+    async def async_get_run_feed(self, cursor: str | None) -> dict[str, Any] | None:
+        """What Tag Historian said of the loads' runs since ``cursor`` (runs.py).
+
+        ``GET /api/loads/runs/feed``: the account's loads, and for each run
+        one of them finished since the cursor, an event - with later ones
+        when the run was revised or withdrawn. Without a cursor the answer
+        holds no event and the cursor to start from. Any key that reads
+        measurements may ask - the Write key this integration sends with
+        included.
+
+        None from a Tag Historian that does not have the endpoint (a 404):
+        nothing is wrong, there is just nothing to show.
+        """
+        path = "/api/loads/runs/feed"
+        query = {"limit": RUN_FEED_PAGE}
+        if cursor:
+            query["cursor"] = cursor
+        try:
+            async with self._session.get(
+                self._base.join(URL(path)).update_query(query),
+                headers=self._headers(),
+                timeout=aiohttp.ClientTimeout(
+                    total=self._answer_within, connect=HTTP_TIMEOUT_SECONDS
+                ),
+            ) as response:
+                if response.status == 404:
+                    return None
+                if response.status == 401:
+                    raise TagHistorianAuthError(path)
+                if response.status >= 400:
+                    raise TagHistorianConnectionError(f"{path} answered {response.status}")
+                try:
+                    answer = await response.json()
+                except (aiohttp.ContentTypeError, ValueError) as err:
+                    raise TagHistorianConnectionError(
+                        f"{path} answered something that is not JSON"
+                    ) from err
+        except (TimeoutError, aiohttp.ClientError) as err:
+            raise TagHistorianConnectionError(_no_answer(err, self._answer_within)) from err
+        if (
+            not isinstance(answer, dict)
+            or not isinstance(answer.get("cursor"), str)
+            or not answer["cursor"]
+            or not isinstance(answer.get("loads"), list)
+            or not isinstance(answer.get("events"), list)
+        ):
+            raise TagHistorianConnectionError(f"{path} answered something else than its feed")
+        return answer
 
     async def async_get_tag_names(self) -> set[str]:
         """Names that already exist on the account: its tags and their former names.
