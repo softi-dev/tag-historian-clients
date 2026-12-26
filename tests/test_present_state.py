@@ -77,9 +77,11 @@ class Account(Server):
         self.limit = room
         self.refusals = 0
         # What the plan allows in a day, how much of it is used when it is not
-        # what is stored here, and the tags somebody has put an alarm on.
+        # what is stored here, whether somebody has built a production line, and
+        # the tags somebody has put an alarm on.
         self.a_day = STUB_QUOTA.measurements_per_day_limit
         self.today: int | None = None
+        self.has_line = True
         self.alarms: set[str] = set()
         self._marked = 0
 
@@ -150,6 +152,11 @@ class Account(Server):
             measurements_today=len(self.stored) if self.today is None else self.today,
         )
 
+    async def async_has_lines(self) -> bool:
+        if self.down:
+            raise TagHistorianConnectionError("down")
+        return self.has_line
+
     async def async_get_alarm_tags(self) -> set[str]:
         if self.down:
             raise TagHistorianConnectionError("down")
@@ -168,6 +175,7 @@ async def chosen(hass: HomeAssistant, account: Account):
     client.async_write.side_effect = account.async_write
     client.async_get_quota.side_effect = account.async_get_quota
     client.async_get_newest_readings.side_effect = account.async_get_newest_readings
+    client.async_has_lines.side_effect = account.async_has_lines
     client.async_get_alarm_tags.side_effect = account.async_get_alarm_tags
     entries: list[MockConfigEntry] = []
 

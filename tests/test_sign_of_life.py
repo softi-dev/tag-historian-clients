@@ -4,9 +4,10 @@ A production line that stands still changes nothing, and what does not change
 is not sent. After some minutes Tag Historian could not tell it from a Home
 Assistant that had lost its network, and said so. So one of its states goes
 once more every minute. What the tests here ask is less whether it goes than
-when it does not: for a device that is gone, before a reading that waits,
-where somebody has an alarm on the tag, when the day's readings run out - and
-that nothing takes it for a reading that was made then.
+when it does not: in an account without a line, for a device that is gone,
+before a reading that waits, where somebody has an alarm on the tag, when the
+day's readings run out - and that nothing takes it for a reading that was made
+then.
 """
 
 # ruff: noqa: F811
@@ -108,6 +109,64 @@ async def line(hass: HomeAssistant, account: Account, chosen, freezer) -> MockCo
     assert len(account.readings) == 4
     account.mark()
     return made
+
+
+# --------------------------------------------------------------------------
+# Only where there is a production line
+# --------------------------------------------------------------------------
+
+
+async def test_a_house_without_a_line_is_as_quiet_as_it_is(
+    hass: HomeAssistant, account: Account, chosen, freezer
+) -> None:
+    """Tag Historian learns how long it rests at night, and waits for that before it tells anybody.
+
+    One that is heard every minute of every night would be waited for no longer
+    than it has to be, and the first night one of its devices was unavailable
+    its owner would be told that Home Assistant had stopped sending.
+    """
+    freezer.move_to(T0)
+    account.has_line = False
+    stand(hass)
+    made = await chosen(*LINE)
+    await minutes(hass, freezer, 60)
+    assert sorted(tag for tag, _, _ in account.readings) == sorted(LINE)
+    assert why_not(hass) == "the account has no production line"
+    client = made.runtime_data.client
+    assert 2 <= client.async_has_lines.await_count <= 5, "somebody may build one"
+    assert client.async_get_alarm_tags.await_count == 0
+
+    account.mark()
+    account.has_line = True
+    await minutes(hass, freezer, 17)
+    assert account.fresh[-1] == (RUNNING, 0.0, second() - 1)
+    assert why_not(hass) == ""
+
+
+async def test_when_the_line_is_deleted_it_stops_and_the_one_it_was_does_not_fall_silent(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    """Tag Historian has learnt to hear it, and would tell somebody that it has gone quiet."""
+    await minutes(hass, freezer, 5)
+    account.has_line = False
+    await minutes(hass, freezer, 17)
+    account.mark()
+    await minutes(hass, freezer, 60)
+    assert account.fresh == []
+    start = second()
+    for bottle in range(1, 121):
+        await change(hass, BOTTLES, 5120 + bottle)
+        await pass_time(hass, freezer, 30)
+    assert 2 <= sum(tag == RUNNING and stamp > start for tag, _, stamp in account.fresh) <= 3
+
+    # And it is no more said of one with an alarm on it than with a line.
+    account.alarms = {RUNNING}
+    await minutes(hass, freezer, 17)
+    start = second()
+    for bottle in range(121, 241):
+        await change(hass, BOTTLES, 5120 + bottle)
+        await pass_time(hass, freezer, 30)
+    assert [stamp for tag, _, stamp in account.fresh if tag == RUNNING and stamp > start] == []
 
 
 # --------------------------------------------------------------------------
@@ -555,29 +614,49 @@ async def test_an_alarm_on_a_tag_that_was_renamed_in_tag_historian_is_found(
     assert {tag for tag, _, _ in account.fresh} == {SPEED}
 
 
+@pytest.mark.parametrize("what", ["alarm_tags", "lines"])
 @pytest.mark.parametrize(
     ("refusal", "asked"),
     [
         (TagHistorianConnectionError("down"), 10),
-        (TagHistorianAnsweredError("/api/alerts/rules answered 404"), 1),
-        (TagHistorianPermissionError("/api/alerts/rules"), 1),
-        (TagHistorianAuthError("/api/alerts/rules"), 1),
+        (TagHistorianAnsweredError("it answered 404"), 1),
+        (TagHistorianPermissionError("not for this key"), 1),
+        (TagHistorianAuthError("not this key"), 1),
         (RuntimeError("not a list"), 10),
     ],
     ids=lambda given: type(given).__name__ if isinstance(given, Exception) else "",
 )
 async def test_nothing_is_said_again_before_it_is_known_which_tags_have_an_alarm(
-    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer, refusal, asked: int
+    hass: HomeAssistant,
+    account: Account,
+    line: MockConfigEntry,
+    freezer,
+    refusal,
+    asked: int,
+    what: str,
 ) -> None:
+    """Nor before it is known whether there is a line at all."""
     client = line.runtime_data.client
-    client.async_get_alarm_tags.side_effect = refusal
-    client.async_get_alarm_tags.reset_mock()
+    question, answer, why = {
+        "alarm_tags": (
+            client.async_get_alarm_tags,
+            account.async_get_alarm_tags,
+            "Tag Historian has not said which tags have an alarm",
+        ),
+        "lines": (
+            client.async_has_lines,
+            account.async_has_lines,
+            "Tag Historian has not said whether there is a production line",
+        ),
+    }[what]
+    question.side_effect = refusal
+    question.reset_mock()
     await minutes(hass, freezer, 10)
     assert account.fresh == []
-    assert why_not(hass) == "Tag Historian has not said which tags have an alarm"
-    assert client.async_get_alarm_tags.await_count == asked, "an answer is not asked for every minute"
+    assert why_not(hass) == why
+    assert question.await_count == asked, "an answer is not asked for every minute"
 
-    client.async_get_alarm_tags.side_effect = account.async_get_alarm_tags
+    question.side_effect = answer
     await minutes(hass, freezer, 7)
     assert account.fresh[-1] == (RUNNING, 0.0, second() - 1)
 
@@ -1093,7 +1172,9 @@ async def test_whatever_happens_every_reading_goes_once_and_what_is_said_again_w
     server.before, server.async_write = trouble, write
     forwarder, stop = await begin()
     for _ in range(50):
-        step = dice.choice(["change"] * 4 + ["quiet"] * 5 + ["down", "up", "stop", "kill", "lose"])
+        step = dice.choice(
+            ["change"] * 4 + ["quiet"] * 5 + ["down", "up", "stop", "kill", "lose", "line"]
+        )
         if step == "change":
             # Never two of one entity in the same second: after a crash those
             # cannot be told apart, and one is counted (test_no_loss.py).
@@ -1108,6 +1189,8 @@ async def test_whatever_happens_every_reading_goes_once_and_what_is_said_again_w
             await drain(hass, freezer, dice.choice([1, 3, 8, 30]))
         elif step in ("down", "up"):
             server.down = step == "down"
+        elif step == "line":
+            server.has_line = dice.random() < 0.8
         elif step == "lose":
             entity_id = dice.choice(entities)
             if hass.states.get(entity_id) is not None:

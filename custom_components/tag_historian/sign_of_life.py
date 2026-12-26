@@ -1,15 +1,25 @@
-"""A sign of life while nothing changes.
+"""A sign of life while a production line stands still.
 
 Home Assistant says nothing of a state that stays, and what does not change is
-not sent. A production line that stands still, or a house at night, sends
-nothing at all, and to Tag Historian that looks the same as a Home Assistant
-that has lost its power or its network: after some minutes it no longer knows
-whether the machines stand, and says so.
+not sent. A production line that stands still sends nothing at all, and to Tag
+Historian that looks the same as a Home Assistant that has lost its power or its
+network: after some minutes it no longer knows whether the machines stand, and
+says so.
 
 So when nothing has gone out for a minute, the state ONE of the selected
 entities is in is sent once more, with the present time. It says that Home
 Assistant is there, is heard, and still holds that state - and it has to be
 true. The rest of this file is about that.
+
+ONLY WHERE THERE IS A LINE. A line has to know within minutes. Everything else
+in Tag Historian goes by how long a Home Assistant usually rests, which it
+learns, and that is hours for a house with few entities. One of which a state
+is said again every minute never rests. Then, the first night one of its devices
+is unavailable and nothing is said again for it (below), half an hour would be
+enough, and its owner would be told that Home Assistant had stopped sending -
+several times before the morning. So Tag Historian is asked whether the account
+has a line, before the first time and again every now and then, and where there
+is none, a house at night is as quiet as it is.
 
 WHICH ENTITY. It is said of now, and nobody has looked just now. So it is one
 that stays as it is until something is done to it (:func:`rank`), and the best
@@ -117,9 +127,10 @@ KEPT_UP_SECONDS = 20 * 60
 # How many are kept up at most. One, nearly always: another only when none of
 # them will do.
 KEPT_UP_MOST = 5
-# How old the answer to which tags have an alarm may be, and how long nothing
-# is tried after an answer that will be the same the next time.
-ALARMS_SECONDS = 15 * 60
+# How old the answers may be to whether there is a line and which tags have an
+# alarm, and how long nothing is tried after an answer that will be the same the
+# next time.
+ASKED_SECONDS = 15 * 60
 REFUSED_SECONDS = 15 * 60
 # When one that kept saying the same is taken to have stopped: it was heard to
 # do so this many times, and has now been quiet for this many times the longest
@@ -235,9 +246,11 @@ class SignOfLife:
         self._said: dict[str, float] = {}
         # Refused for the tag it would go to: for as long as this runs.
         self._refused: set[str] = set()
-        # The entities whose tag has an alarm of somebody's, and when that was asked.
+        # Whether the account has a production line, the entities whose tag has an
+        # alarm of somebody's, and when that was asked.
+        self._has_line = False
         self._alarmed: set[str] = set()
-        self._alarms_at = float("-inf")
+        self._asked_at = float("-inf")
         # Before this nothing is tried, and why.
         self._wait_until = float("-inf")
         self._wait_why = ""
@@ -330,10 +343,11 @@ class SignOfLife:
 
     async def _async_in_silence(self) -> None:
         """Nothing has gone out for long enough. Say one again, or note why not."""
-        why = self._withheld() or self._lost() or await self._async_ask_for_alarms()
-        if not why:
-            # It was asked for in between, and something may have come meanwhile.
-            why = self._withheld() or self._lost()
+        why = self._withheld() or await self._async_ask()
+        if not why and not self._has_line:
+            why = "the account has no production line"
+        # Tag Historian was asked in between, and something may have come meanwhile.
+        why = why or self._withheld() or self._lost()
         if not why:
             if self._silence_left() > 0:
                 return
@@ -347,7 +361,7 @@ class SignOfLife:
         """The house talks. What is kept up has its turn between two batches."""
         if self._interval() is None or self._waits():
             return
-        if not self._forwarder.wire_free or await self._async_ask_for_alarms():
+        if not self._forwarder.wire_free or await self._async_ask():
             return
         due = self._due()
         if due is not None and self._forwarder.wire_free:
@@ -400,18 +414,22 @@ class SignOfLife:
                 return f"{entity_id} has stopped reporting"
         return ""
 
-    async def _async_ask_for_alarms(self) -> str:
-        """Know which entities have an alarm on their tag. Why that is not known, if it is not."""
+    async def _async_ask(self) -> str:
+        """Know whether there is a line, and which entities have an alarm on their tag. Why not, if not."""
         now = dt_util.utcnow().timestamp()
-        if abs(now - self._alarms_at) < ALARMS_SECONDS:
+        if abs(now - self._asked_at) < ASKED_SECONDS:
             return ""
+        why = "Tag Historian has not said whether there is a production line"
+        alarmed: set[str] = set()
         try:
-            alarmed = await self._client.async_get_alarm_tags()
+            has_line = await self._client.async_has_lines()
+            if has_line or self._forwarder.said_again:
+                why = "Tag Historian has not said which tags have an alarm"
+                alarmed = await self._client.async_get_alarm_tags()
             # A tag renamed in Tag Historian takes readings under its former
             # name, and its alarm has the name it has now.
             index = await self._client.async_get_tag_index() if alarmed else {}
         except Exception as err:  # whatever it is, it does not say that there is none
-            why = "Tag Historian has not said which tags have an alarm"
             if isinstance(
                 err,
                 TagHistorianAnsweredError | TagHistorianAuthError | TagHistorianPermissionError,
@@ -424,7 +442,8 @@ class SignOfLife:
             if index.get(name := tag_name_for_entity(self._forwarder.tag_entity(entity_id)), name)
             in alarmed
         }
-        self._alarms_at = now
+        self._has_line = has_line
+        self._asked_at = now
         return ""
 
     # ------------------------------------------------------------------

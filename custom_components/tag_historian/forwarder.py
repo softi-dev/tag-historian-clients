@@ -74,10 +74,11 @@ number of a machine for days, a door that stays shut for as long as it does. Its
 present state is sent once, with its own time
 (:meth:`StateForwarder._take_present_states`).
 
-While nothing changes at all, one state is said again now and then, so that a
-house that stands still is not taken for one that has lost its network. That is
-no reading, and none of what is above is about it: see sign_of_life.py, and
-:meth:`StateForwarder.async_say_again`, which gives it the wire.
+While nothing changes at all, one state is said again every minute, so that a
+production line that stands still is not taken for one that has lost its
+network. That is no reading, and none of what is above is about it: see
+sign_of_life.py, and :meth:`StateForwarder.async_say_again`, which gives it the
+wire.
 
 Timing note: everything scheduled here goes through ``async_call_later``, and
 throttling compares the readings' OWN timestamps rather than a wall clock. Both

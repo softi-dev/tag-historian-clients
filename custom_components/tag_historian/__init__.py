@@ -24,10 +24,10 @@ Six loops share one HTTP client:
               event platform and never waited for: the runs that finished of
               the account's loads and power machines, each fired once as an
               event on an entity of its own (see runs.py, event.py)
-    life    - once a minute while nothing goes out: the state one selected
-              entity is in, said again through the push, so that a house or a
-              production line that stands still is not taken for one that has
-              lost its network (see sign_of_life.py)
+    life    - once a minute while nothing goes out, where the account has a
+              production line: the state one selected entity is in, said again
+              through the push, so that a line that stands still is not taken
+              for one that has lost its network (see sign_of_life.py)
 
 and one listener, for the whole integration rather than any one entry: the
 entity registry, so an entity renamed in Home Assistant is followed rather than
@@ -422,10 +422,10 @@ async def _async_set_up_the_rest(
 
     entry.async_on_unload(coordinator.async_add_listener(_room_for_tags))
 
-    # A state said again now and then while nothing changes, so that a house or
-    # a production line that stands still is not taken for one that has lost
-    # its network (sign_of_life.py). It has the forwarder send it, and waits
-    # for as long as that has anything of its own to do.
+    # A state said again while nothing changes, so that a production line that
+    # stands still is not taken for one that has lost its network
+    # (sign_of_life.py). It has the forwarder send it, and waits for as long as
+    # that has anything of its own to do.
     entry.async_on_unload(
         SignOfLife(
             hass, entry, client, forwarder, coordinator, selected, min_interval

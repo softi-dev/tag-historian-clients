@@ -164,7 +164,8 @@ def make_client(
     client.async_get_import_allowance.return_value = STUB_ALLOWANCE
     client.async_get_newest_readings.return_value = {}
     client.async_get_tag_index.return_value = {name: name for name in tags or ()}
-    # Nobody has made an alarm (sign_of_life.py).
+    # Nobody has built a production line or made an alarm (sign_of_life.py).
+    client.async_has_lines.return_value = False
     client.async_get_alarm_tags.return_value = set()
     client.async_rename_tag.return_value = LineageResult(LineageOutcome.DONE)
     client.async_merge_tags.return_value = LineageResult(LineageOutcome.DONE)

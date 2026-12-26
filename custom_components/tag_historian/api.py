@@ -704,6 +704,14 @@ class TagHistorianClient:
                     index.setdefault(former, name)
         return index
 
+    async def async_has_lines(self) -> bool:
+        """Whether the account has a production line (``GET /api/lines``)."""
+        payload = await self._get_json("/api/lines")
+        lines = payload.get("lines") if isinstance(payload, dict) else None
+        if not isinstance(lines, list):
+            raise TagHistorianAnsweredError("/api/lines answered something without a list of lines")
+        return bool(lines)
+
     async def async_get_alarm_tags(self) -> set[str]:
         """The tags somebody has put an alarm on, by the names they have now.
 

@@ -608,7 +608,19 @@ async def test_former_names_exist_too_and_say_which_tag_they_belong_to(
     }
 
 
+LINES_URL = "https://api.taghistorian.com/api/lines"
 RULES_URL = "https://api.taghistorian.com/api/alerts/rules"
+
+
+@pytest.mark.parametrize(
+    ("lines", "expected"), [([], False), ([{"id": "1", "name": "Filling", "steps": []}], True)]
+)
+async def test_whether_there_is_a_production_line(
+    client, aioclient_mock, lines: list, expected: bool
+) -> None:
+    aioclient_mock.get(LINES_URL, json={"zone": "Europe/Stockholm", "lines": lines})
+
+    assert await client.async_has_lines() is expected
 
 
 async def test_the_tags_somebody_has_an_alarm_on(client, aioclient_mock) -> None:
@@ -652,10 +664,14 @@ async def test_no_alarm_at_all_is_an_answer_too(client, aioclient_mock) -> None:
 async def test_what_does_not_say_which_tags_have_an_alarm_does_not_say_that_none_has(
     client, aioclient_mock, answer, error
 ) -> None:
+    """Nor whether there is a line."""
     aioclient_mock.get(RULES_URL, **answer)
+    aioclient_mock.get(LINES_URL, **answer)
 
     with pytest.raises(error):
         await client.async_get_alarm_tags()
+    with pytest.raises(error):
+        await client.async_has_lines()
 
 
 def test_skipped_tag_parsing_fails_soft() -> None:

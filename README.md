@@ -386,9 +386,12 @@ review screen is the count you will be billed for.
 
 An entity you have just chosen, in the setup or later, sends the state it is in
 at once, with the time it took that state. So its series is there from the start,
-also for a setting that stays the same for days, and it is sent once: a restart
-sends no second copy. After that it sends what changes, and
-[one of your entities is repeated](#while-nothing-changes) while nothing does.
+also for a setting that stays the same for days. After that it sends what
+changes. (When Home Assistant starts it takes every state anew, so each entity
+is sent once then as well, with that time.) Only if you have a production line in
+Tag Historian is
+[one of your entities repeated](#while-a-production-line-stands-still) while
+nothing changes.
 
 Only the entity's own state is sent as a reading, never its attributes. Two
 attributes go along to describe it: the friendly name, which becomes the
@@ -496,16 +499,22 @@ thinned out to the minimum interval until it answers; from then on the answer is
 what counts. Before any plan has been read, they keep the minimum interval.
 The history import does not: it keeps the minimum interval for every entity.
 
-### While nothing changes
+### While a production line stands still
 
-Home Assistant reports a state when it changes, and what does not change is not
-sent. A production line that stands still, or a house at night, would then send
-nothing at all, and from Tag Historian's side that looks the same as a Home
-Assistant that has lost its power or its network. So when nothing has gone out
-for a minute, the state one of your entities is in is sent once more, with the
-present time. It says that this Home Assistant is there and still holds that
-state. The value is the one Tag Historian has already, so no chart changes, and a
-machine that stands goes on standing.
+This is for you who have built a production line in Tag Historian. Without one,
+nothing is ever repeated: how long your home is quiet at night is something Tag
+Historian learns, and it waits for longer than that before it tells you that
+Home Assistant has stopped sending.
+
+A line has to know sooner. Home Assistant reports a state when it changes, and
+what does not change is not sent, so a line that stands still would send nothing
+at all, and from Tag Historian's side that looks the same as a Home Assistant
+that has lost its power or its network. So when nothing has gone out for a
+minute, the state one of your entities is in is sent once more, with the present
+time. It says that this Home Assistant is there and still holds that state. The
+value is the one Tag Historian has already, so no chart changes, and a machine
+that stands goes on standing. It begins within about a quarter of an hour after you
+have built your first line.
 
 - **Which entity.** One that stays as it is until something is done to it, the
   best there is of these: a helper, an automation or the sun; a light, a switch
@@ -527,13 +536,14 @@ machine that stands goes on standing.
   get through is not sent later either, so an outage stays visible as one.
 - **Never one you have an alarm on.** An alarm such as *No data for* is there to
   tell you when the entity goes quiet, so an entity whose series has an alarm of
-  yours in Tag Historian is not used. Tag Historian is asked which they are, at
-  most every quarter of an hour; if it cannot say, nothing is repeated.
+  yours in Tag Historian is not used. Tag Historian is asked whether you have a
+  line and which those are, at most every quarter of an hour; if it cannot say,
+  nothing is repeated.
 - **What it costs.** A reading a minute at most, never more than a twentieth of
   your plan's daily reading allowance, and none when less than a tenth of the
   day's allowance is left. The "at most" on the review screen holds with it: it
-  waits for at least two minimum intervals. A house in which something always
-  changes sends none. An entity that has been repeated once is also heard every
+  waits for at least two minimum intervals. Where something always changes, none
+  is sent. An entity that has been repeated once is also heard every
   twenty minutes while the others talk, or Tag Historian would take it for one
   that has gone quiet.
 
@@ -1013,9 +1023,10 @@ against your daily reading allowance like any other reading; a long gap can
 take more than a day's allowance, and then it waits for the allowance like any
 reading does.
 
-While the connection is away nothing is [repeated](#while-nothing-changes)
-either, and it is not made up for afterwards: a time in which nothing changed
-and nothing got through is a gap in Tag Historian, not a house that stood still.
+While the connection is away nothing is
+[repeated](#while-a-production-line-stands-still) either, and it is not made up
+for afterwards: a time in which nothing changed and nothing got through is a gap
+in Tag Historian, not a line that stood still.
 
 What it reads back is what the recorder still has: Home Assistant purges
 states after 10 days by default, and an entity you have excluded from the
