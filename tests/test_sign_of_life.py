@@ -918,16 +918,38 @@ async def test_after_a_crash_none_goes_before_tag_historian_has_said_what_it_has
     await hass.async_block_till_done()
     hass_storage[key] = disk
 
-    account.cannot_tell = RuntimeError("not a list")
+    account.cannot_tell = TagHistorianConnectionError("a gateway in front of it")
     assert await hass.config_entries.async_setup(line.entry_id)
     await hass.async_block_till_done()
     account.mark()
-    await minutes(hass, freezer, 1)
+    await minutes(hass, freezer, 5)
     assert account.fresh == []
     assert why_not(hass) == "the forwarder is not done with what came before"
     account.cannot_tell = None
     await minutes(hass, freezer, 3)
     assert account.fresh[-1] == (RUNNING, 0.0, second() - 1)
+
+
+async def test_what_earlier_runs_left_goes_before_the_one_that_is_kept_up(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    """Each run's part goes by itself. That the first has been taken is no turn for anything else."""
+    await minutes(hass, freezer, 5)
+    account.down = True
+    left = 0
+    for _run in range(2):
+        for _ in range(15):
+            left += 1
+            await change(hass, BOTTLES, 5120 + left)
+            await minutes(hass, freezer, 1)
+        assert await hass.config_entries.async_reload(line.entry_id)
+        await hass.async_block_till_done()
+    account.down = False
+    account.mark()
+    await minutes(hass, freezer, 4)
+    tags = [tag for tag, _, _ in account.fresh]
+    assert tags[:left] == [BOTTLES] * left
+    assert set(tags[left:]) == {RUNNING}
 
 
 async def test_a_state_that_never_went_as_a_reading_is_not_said(

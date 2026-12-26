@@ -2584,19 +2584,18 @@ class StateForwarder:
     def wire_free(self) -> bool:
         """Whether something that is no reading may be sent now, without coming before or beside one.
 
-        Not while a batch is on its way or Tag Historian has asked to be left
-        alone; not while a gap is being read back, or is about to be, or what
-        an earlier run left is still to go; not before Tag Historian has said
-        what it has, where that is in doubt; not while it answers with errors.
-        Live readings may be waiting for their batch: see :attr:`waiting`.
+        Not while a batch is on its way, or nothing is tried for a while: Tag
+        Historian has asked for that, has just answered with an error, or
+        cannot be reached. Not while a gap is being read back, or is about to
+        be, or what an earlier run left is still to go; and not before Tag
+        Historian has said what it has, where that is in doubt. Live readings
+        may be waiting for their batch: see :attr:`waiting`.
         """
         if self._closed or self._sealed or self._stopping or self._holding:
             return False
         if self._paused or self._flushing or self._over_allowance or self._cut_short:
             return False
-        if self._errors_since is not None or self._in_doubt:
-            return False
-        if self._doubtful_until or self._segments:
+        if self._in_doubt or self._segments:
             return False
         return not (
             self._backfill
