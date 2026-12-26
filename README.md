@@ -516,7 +516,7 @@ within about a quarter of an hour after you have built your first line.
 It is not said while readings wait to be sent, while Tag Historian has asked for
 a pause, or without a connection, and never afterwards for the time before. When
 Tag Historian has heard nothing for some minutes, the line says that it does not
-know, and for that time it stays so.
+know. If no reading from that time comes afterwards, it stays so.
 
 **When a device is gone**, the line is told. An entity it goes by that has been
 `unavailable`, `unknown` or removed for five minutes is marked as lost: its
