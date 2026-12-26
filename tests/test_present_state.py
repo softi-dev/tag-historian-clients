@@ -30,6 +30,8 @@ from custom_components.tag_historian import async_get_stats
 from custom_components.tag_historian import forwarder as forwarder_module
 from custom_components.tag_historian.api import (
     AliveAnswer,
+    LastReading,
+    LostReading,
     TagHistorianConnectionError,
     WriteOutcome,
     WriteResult,
@@ -57,6 +59,8 @@ from .test_persistence import (  # noqa: F401 - the fixtures are used by name
 
 CLIENT_PATH = "custom_components.tag_historian.TagHistorianClient"
 PRODUCT = "sensor.product_number"
+# What a tag stands at when Tag Historian has been told that its device is gone.
+LOST = "lost"
 
 
 def stood(hass: HomeAssistant, entity_id: str, value, since: timedelta, **attributes) -> float:
@@ -81,7 +85,14 @@ class Account(Server):
         self.signs: list[tuple[int, int]] = []
         # Called before it is answered; may raise, wait or answer.
         self.before_a_sign = None
-        self._marked = 0
+        # Called with the marks of loss of one request before they are taken;
+        # may raise or wait, or answer which of them are ahead of its clock.
+        self.before_a_mark = None
+        # How many of them there were in each request it answered.
+        self.mark_requests: list[int] = []
+        # How often it was asked for the newest reading of its tags.
+        self.asked_what_was_last = 0
+        self._settled = 0
 
     @staticmethod
     def name(line: str) -> str:
@@ -92,9 +103,7 @@ class Account(Server):
     def tags(self) -> list[str]:
         return sorted({self.name(line) for line in self.stored})
 
-    @property
-    def readings(self) -> list[tuple[str, float, int]]:
-        """(tag, value, second) of everything stored, in the order it came."""
+    def _rows(self, *, lost: bool) -> list[tuple[str, float, int]]:
         return [
             (
                 self.name(line),
@@ -102,16 +111,52 @@ class Account(Server):
                 int(line.rsplit(" ", 1)[1]),
             )
             for line in self.stored
+            if line.startswith(f"{LOST},") is lost
         ]
 
-    def mark(self) -> None:
+    @property
+    def readings(self) -> list[tuple[str, float, int]]:
+        """(tag, value, second) of every reading stored, in the order it came."""
+        return self._rows(lost=False)
+
+    @property
+    def marks(self) -> list[tuple[str, float, int]]:
+        """(tag, value, second) of every mark of loss, in the order it came."""
+        return self._rows(lost=True)
+
+    def story(self, tag: str) -> list[tuple[float | str, int]]:
+        """What it was told of a tag, in the order it came: (a value or LOST, when)."""
+        marks, readings = iter(self.marks), iter(self.readings)
+        rows = [
+            (name, LOST, at) if line.startswith(f"{LOST},") else (name, value, at)
+            for line in self.stored
+            for name, value, at in [next(marks if line.startswith(f"{LOST},") else readings)]
+        ]
+        return [(what, at) for name, what, at in rows if name == tag]
+
+    def shown(self, tag: str) -> float | str | None:
+        """What a tag stands at: a value, or LOST.
+
+        As Tag Historian keeps it. A reading that says what is stored last says
+        nothing new and is not stored, so a mark from before it that comes after
+        it is the last word.
+        """
+        kept: list[tuple[int, int, float | str]] = []
+        for number, (what, at) in enumerate(self.story(tag)):
+            if kept and at >= kept[-1][0] and what == kept[-1][2]:
+                continue
+            kept.append((at, number, what))
+            kept.sort(key=lambda row: row[:2])
+        return kept[-1][2] if kept else None
+
+    def settle(self) -> None:
         """What is stored by now is not what the test is about."""
-        self._marked = len(self.stored)
+        self._settled = len(self.readings)
 
     @property
     def fresh(self) -> list[tuple[str, float, int]]:
         """The readings that came since then."""
-        return self.readings[self._marked :]
+        return self.readings[self._settled :]
 
     async def async_write(self, body: str) -> WriteResult:
         self.requests += 1
@@ -159,6 +204,31 @@ class Account(Server):
             return AliveAnswer(900, None)
         return AliveAnswer(self.every, frozenset(self.line))
 
+    async def async_get_last_readings(self) -> dict[str, LastReading]:
+        newest = await self.async_get_newest_readings()
+        self.asked_what_was_last += 1
+        return {
+            name: LastReading(float(at), value, None)
+            for name, value, at in [*self.readings, *self.marks]
+            if at == newest[name]
+        }
+
+    async def async_mark_lost(self, readings: list[LostReading]) -> set[int]:
+        await spin(5)
+        if self.down:
+            raise TagHistorianConnectionError("down")
+        ahead: set[int] = set()
+        if self.before_a_mark is not None:
+            ahead = await self.before_a_mark(readings) or set()
+        self.mark_requests.append(len(readings))
+        for index, lost in enumerate(readings):
+            if index not in ahead:
+                domain, _, name = lost.tag.partition(".")
+                self.stored.append(
+                    f"{LOST},domain={domain},entity_id={name} value={lost.value} {lost.at}"
+                )
+        return ahead
+
 
 @pytest.fixture
 def account() -> Account:
@@ -173,6 +243,8 @@ async def chosen(hass: HomeAssistant, account: Account):
     client.async_get_quota.side_effect = account.async_get_quota
     client.async_get_newest_readings.side_effect = account.async_get_newest_readings
     client.async_say_alive.side_effect = account.async_say_alive
+    client.async_mark_lost.side_effect = account.async_mark_lost
+    client.async_get_last_readings.side_effect = account.async_get_last_readings
     entries: list[MockConfigEntry] = []
 
     async def _choose(*entities: str, min_interval: int = 10) -> MockConfigEntry:

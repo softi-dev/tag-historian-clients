@@ -287,6 +287,11 @@ def _attribute_text(value: object, max_length: int) -> str | None:
     return text
 
 
+def unit_text(unit: object) -> str | None:
+    """A unit as the API takes one, or ``None`` when it would not."""
+    return _attribute_text(unit, MAX_UNIT_LENGTH)
+
+
 def _string_field(value: str) -> str:
     """A line protocol string field value: quoted, with backslashes and quotes escaped."""
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
@@ -336,9 +341,8 @@ def encode_point(
     name_text = _attribute_text(friendly_name, MAX_FRIENDLY_NAME_LENGTH)
     if name_text is not None:
         fields.append(f"{FRIENDLY_NAME_FIELD}={_string_field(name_text)}")
-    unit_text = _attribute_text(unit, MAX_UNIT_LENGTH)
-    if unit_text is not None:
-        fields.append(f"{UNIT_FIELD}={_string_field(unit_text)}")
+    if (measured_in := unit_text(unit)) is not None:
+        fields.append(f"{UNIT_FIELD}={_string_field(measured_in)}")
     class_text = _attribute_text(
         str(state_class) if state_class is not None else None, MAX_METER_ATTRIBUTE_LENGTH
     )

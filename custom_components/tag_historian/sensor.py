@@ -60,13 +60,15 @@ def _signs_of_life(stats: ForwarderStats) -> dict[str, Any]:
     """That Home Assistant is there while a production line stands still (sign_of_life.py).
 
     How many times that was said since Home Assistant started, and why it is not
-    when it would be time for it. No readings, so not in what was sent. On one
-    sensor only: the count moves every minute, and Home Assistant writes a state
-    down each time of every sensor that has it.
+    when it would be time for it. And which entities Tag Historian has been told
+    are lost, of those a production line goes by (loss.py). No readings, so not
+    in what was sent. On one sensor only: the count moves every minute, and Home
+    Assistant writes a state down each time of every sensor that has it.
     """
     return {
         "signs_of_life": stats.signs_of_life,
         "no_sign_of_life_because": stats.no_sign_of_life or None,
+        "told_as_lost": stats.told_as_lost,
     }
 
 

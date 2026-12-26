@@ -167,6 +167,9 @@ def make_client(
     client.async_get_tag_index.return_value = {name: name for name in tags or ()}
     # Nobody has built a production line (sign_of_life.py).
     client.async_say_alive.return_value = AliveAnswer(900, None)
+    # Every mark of loss is taken (loss.py).
+    client.async_mark_lost.return_value = set()
+    client.async_get_last_readings.return_value = {}
     client.async_rename_tag.return_value = LineageResult(LineageOutcome.DONE)
     client.async_merge_tags.return_value = LineageResult(LineageOutcome.DONE)
     return client

@@ -1,0 +1,1378 @@
+"""The mark that a device is gone, for the tags a production line goes by (loss.py).
+
+A device that has lost its power sends nothing, and neither does one that stands
+still. Since Home Assistant says every minute that what it has not sent is as it
+was, the first of them would run for as long as nobody noticed. So it is marked:
+its last value, the time it was lost, and a status that says so.
+
+What the tests here ask: is it marked, once, and with the right time; is nothing
+marked that is not lost - a device that comes and goes, a meter, one that was
+renamed, a house that is starting; is it said at once when it is back, also when
+it is back as it was; and is the order right, whatever comes between: an outage,
+a restart, a crash, an answer that is no. The stand-in keeps a tag as Tag
+Historian does (``Account.shown``), so a mark that came after the reading that
+undoes it would show.
+"""
+
+# ruff: noqa: F811
+from __future__ import annotations
+
+import copy
+import os
+import random
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from homeassistant.config_entries import SOURCE_REAUTH
+from homeassistant.core import CoreState, HomeAssistant
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+)
+
+from custom_components.tag_historian import async_get_stats
+from custom_components.tag_historian import forwarder as forwarder_module
+from custom_components.tag_historian.api import (
+    AliveAnswer,
+    LostReading,
+    TagHistorianAllowanceError,
+    TagHistorianAnsweredError,
+    TagHistorianAuthError,
+    TagHistorianBusyError,
+    TagHistorianConnectionError,
+    TagHistorianNoTagError,
+    TagHistorianUnansweredError,
+    WriteOutcome,
+    WriteResult,
+)
+from custom_components.tag_historian.const import CONF_ENTITIES, DOMAIN
+from custom_components.tag_historian.line_protocol import state_to_value
+from custom_components.tag_historian.sign_of_life import SignOfLife
+
+from .test_no_loss import drain, kill, spin
+from .test_persistence import (  # noqa: F401 - the fixtures are used by name
+    KEY,
+    T0,
+    _saved,
+    entry,
+    recorder,
+    started,
+)
+from .test_present_state import (  # noqa: F401 - the fixtures are used by name
+    LOST,
+    Account,
+    account,
+    chosen,
+    pass_time,
+    stood,
+)
+from .test_sign_of_life import (  # noqa: F401 - the fixture is used by name
+    BOTTLES,
+    HALL,
+    LINE,
+    RUNNING,
+    SPEED,
+    change,
+    line,
+    minutes,
+    second,
+    stand,
+    why_not,
+)
+
+SENT = "sensor.tag_historian_readings_sent"
+
+
+async def lose(hass: HomeAssistant, entity_id: str, how: str | None = "unavailable") -> int:
+    """The entity has no state from now on - or is gone, for None. The time a mark of it has."""
+    if how is None:
+        hass.states.async_remove(entity_id)
+    else:
+        state = hass.states.get(entity_id)
+        hass.states.async_set(entity_id, how, state.attributes if state else None)
+    await spin(3)
+    now = dt_util.utcnow().timestamp()
+    return int(now) + (now % 1 > 0)
+
+
+async def wait(hass: HomeAssistant, freezer, seconds: int) -> None:
+    """Time goes by, ten seconds at a time, and what came of it runs to its end."""
+    for _ in range(seconds // 10):
+        await pass_time(hass, freezer, 10)
+    for left in (seconds % 10, 0, 0):
+        await pass_time(hass, freezer, left)
+
+
+async def put_back(hass: HomeAssistant, freezer, by: timedelta) -> None:
+    """The clock was fast, and is put right. Timers go by another one, which nobody puts back."""
+    freezer.move_to(dt_util.utcnow() - by)
+    async_fire_time_changed(hass, dt_util.utcnow() + by + timedelta(seconds=61))
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def off(hass: HomeAssistant, made: MockConfigEntry) -> None:
+    """Home Assistant stops, cleanly."""
+    assert await hass.config_entries.async_unload(made.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def crash(hass: HomeAssistant, made: MockConfigEntry, hass_storage) -> None:
+    """Home Assistant is gone: the file stays as it was last written."""
+    key = f"tag_historian.{made.entry_id}.forwarder"
+    disk = copy.deepcopy(hass_storage[key])
+    await off(hass, made)
+    hass_storage[key] = disk
+
+
+async def on(hass: HomeAssistant, made: MockConfigEntry, freezer, takes: int = 0) -> None:
+    """Home Assistant starts, and has started so many seconds later. Another run: it remembers nothing."""
+    hass.data.pop(f"{DOMAIN}_started", None)
+    if takes:
+        hass.set_state(CoreState.starting)
+    assert await hass.config_entries.async_setup(made.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    if takes:
+        await wait(hass, freezer, takes)
+        hass.set_state(CoreState.running)
+        hass.bus.async_fire("homeassistant_started")
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+
+def told_as_lost(hass: HomeAssistant) -> list[str]:
+    return async_get_stats(hass, "test_entry").told_as_lost
+
+
+# --------------------------------------------------------------------------
+# Gone for five minutes
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("how", ["unavailable", "unknown", None], ids=str)
+async def test_one_that_is_gone_for_five_minutes_is_marked_and_only_once(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer, how: str | None
+) -> None:
+    await change(hass, SPEED, 12.5)
+    await wait(hass, freezer, 60)
+    freezer.tick(timedelta(milliseconds=400))
+    gone = await lose(hass, SPEED, how)
+    await wait(hass, freezer, 299)
+    assert account.marks == []
+    assert told_as_lost(hass) == []
+
+    await wait(hass, freezer, 4)
+    assert account.marks == [(SPEED, 12.5, gone)]
+    assert account.shown(SPEED) == LOST
+    assert told_as_lost(hass) == [SPEED]
+
+    account.signs.clear()
+    await minutes(hass, freezer, 60)
+    assert len(account.marks) == 1
+    assert len(account.signs) >= 59, "what it has no contact with has been told: it is there"
+
+
+@pytest.mark.parametrize(
+    "now",
+    [
+        T0,
+        datetime(2026, 10, 25, 0, 57, tzinfo=UTC),  # summer time ends in Europe while it is away
+        datetime(2026, 12, 31, 23, 57, tzinfo=UTC),
+        datetime(2028, 2, 29, 23, 57, tzinfo=UTC),
+    ],
+    ids=lambda now: f"{now:%Y-%m-%d}",
+)
+async def test_whatever_the_date_the_mark_has_the_time_it_was_lost(
+    hass: HomeAssistant, account: Account, chosen, freezer, now: datetime
+) -> None:
+    freezer.move_to(now)
+    account.line = {RUNNING}
+    stand(hass)
+    await chosen(*LINE)
+    await wait(hass, freezer, 60)
+    gone = await lose(hass, RUNNING)
+    await wait(hass, freezer, 310)
+    assert account.marks == [(RUNNING, 0.0, gone)]
+    assert gone == int(now.timestamp()) + 60
+
+    await change(hass, RUNNING, "on")
+    back = second()
+    await wait(hass, freezer, 3)
+    assert account.story(RUNNING)[-2:] == [(LOST, gone), (1.0, back)]
+
+
+async def test_it_says_the_last_value_that_was_sent_and_in_what_unit(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    rows: list[LostReading] = []
+
+    async def note(readings: list[LostReading]) -> None:
+        rows.extend(readings)
+
+    account.before_a_mark = note
+    await change(hass, SPEED, 12.5)
+    await wait(hass, freezer, 20)
+    speed, running = await lose(hass, SPEED), await lose(hass, RUNNING)
+    await wait(hass, freezer, 310)
+    assert rows == [
+        LostReading(SPEED, speed, 12.5, "m/min"),
+        LostReading(RUNNING, running, 0.0, None),
+    ]
+
+
+async def test_one_the_interval_held_back_goes_before_it(
+    hass: HomeAssistant, account: Account, chosen, freezer
+) -> None:
+    """Reported a moment before the device was gone, and still waiting for the hour to be up."""
+    freezer.move_to(T0)
+    account.line = {SPEED}
+    stand(hass)
+    await chosen(*LINE, min_interval=3600)
+    await wait(hass, freezer, 5)
+    await change(hass, SPEED, 7)
+    await wait(hass, freezer, 5)
+    held = second()
+    await change(hass, SPEED, 8)
+    await wait(hass, freezer, 5)
+    gone = await lose(hass, SPEED)
+    await wait(hass, freezer, 310)
+    assert account.story(SPEED)[-2:] == [(8.0, held), (LOST, gone)]
+    assert account.marks == [(SPEED, 8.0, gone)]
+
+
+async def test_lost_in_the_second_it_was_heard_last_it_is_lost_in_the_next(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    """To the second is what a reading's time is: in the same one, neither would be the newer."""
+    await wait(hass, freezer, 20)
+    await change(hass, RUNNING, "on")
+    heard = second()
+    await lose(hass, RUNNING)
+    await wait(hass, freezer, 310)
+    assert account.story(RUNNING)[-2:] == [(1.0, heard), (LOST, heard + 1)]
+
+
+async def test_the_diagnostic_sensor_names_those_that_are_lost(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    async def named() -> list[str]:
+        await minutes(hass, freezer, 2)
+        return hass.states.get(SENT).attributes["told_as_lost"]
+
+    assert await named() == []
+    await lose(hass, SPEED)
+    await lose(hass, RUNNING)
+    await minutes(hass, freezer, 6)
+    assert await named() == [RUNNING, SPEED]
+    await change(hass, SPEED, 3)
+    assert await named() == [RUNNING]
+    await change(hass, RUNNING, "off")
+    assert await named() == []
+
+
+async def test_it_is_no_reading_in_the_counters_here(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer, hass_storage
+) -> None:
+    before = _saved(hass_storage)["acked"]
+    await lose(hass, RUNNING)
+    await minutes(hass, freezer, 10)
+    assert len(account.marks) == 1
+    stats = async_get_stats(hass, line.entry_id)
+    assert (stats.sent, stats.queued, stats.dropped_quota) == (4, 0, 0)
+    assert _saved(hass_storage)["acked"] == before
+
+
+async def test_a_broker_that_goes_takes_all_of_them_with_it_and_they_are_marked_together(
+    hass: HomeAssistant, account: Account, chosen, freezer
+) -> None:
+    freezer.move_to(T0)
+    many = [f"sensor.press_{number}" for number in range(300)]
+    account.line = set(many)
+    for entity_id in many:
+        stood(hass, entity_id, 1, timedelta(hours=1))
+    await chosen(*many)
+    await wait(hass, freezer, 60)
+    for entity_id in many:
+        freezer.tick(timedelta(milliseconds=3))
+        hass.states.async_set(entity_id, "unavailable")
+    await spin()
+    await wait(hass, freezer, 310)
+    assert sorted({tag for tag, _, _ in account.marks}) == sorted(many)
+    assert account.mark_requests == [300]
+
+
+# --------------------------------------------------------------------------
+# What is not marked
+# --------------------------------------------------------------------------
+
+
+async def test_not_one_no_line_goes_by_nor_a_meter_nor_a_counter_nor_one_never_heard(
+    hass: HomeAssistant, account: Account, chosen, freezer
+) -> None:
+    """What a meter stands at is as true while nobody can read it."""
+    freezer.move_to(T0)
+    energy, pieces, never = "sensor.energy", "counter.pieces", "sensor.never_heard"
+    stand(hass)
+    stood(hass, energy, 812.5, timedelta(hours=1), state_class="total", unit_of_measurement="kWh")
+    stood(hass, pieces, 7, timedelta(hours=1))
+    stood(hass, never, "unavailable", timedelta(hours=1))
+    account.line = {RUNNING, BOTTLES, energy, pieces, never}
+    await chosen(*LINE, energy, pieces, never)
+    await wait(hass, freezer, 60)
+    for entity_id in (HALL, BOTTLES, energy, pieces):
+        await lose(hass, entity_id)
+    await minutes(hass, freezer, 30)
+    assert account.marks == []
+    assert len(account.signs) > 25
+
+
+async def test_one_that_comes_and_goes_every_two_minutes_is_left_alone(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    for _ in range(15):
+        await lose(hass, RUNNING)
+        await wait(hass, freezer, 120)
+        await change(hass, RUNNING, "off")
+        await wait(hass, freezer, 120)
+    assert account.marks == []
+
+
+async def test_one_that_is_unavailable_and_then_unknown_is_lost_since_the_first_of_them(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    """As over a broker that comes back before the device does."""
+    gone = await lose(hass, RUNNING)
+    await wait(hass, freezer, 200)
+    await lose(hass, RUNNING, "unknown")
+    await wait(hass, freezer, 110)
+    assert account.marks == [(RUNNING, 0.0, gone)]
+
+
+async def test_where_there_is_no_line_nothing_is_marked_and_nothing_is_saved_of_it(
+    hass: HomeAssistant, account: Account, chosen, freezer, hass_storage
+) -> None:
+    freezer.move_to(T0)
+    stand(hass)
+    made = await chosen(*LINE)
+    await wait(hass, freezer, 10)
+    for entity_id in LINE:
+        await lose(hass, entity_id)
+    await minutes(hass, freezer, 30)
+    assert account.marks == []
+    await off(hass, made)
+    assert _saved(hass_storage)["loss"] == {"tags": [], "last": [], "marked": [], "marks": []}
+
+
+async def test_a_tag_historian_that_does_not_know_the_sign_gets_no_mark(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    async def not_found(_at: datetime) -> None:
+        return None
+
+    line.runtime_data.client.async_say_alive.side_effect = not_found
+    await minutes(hass, freezer, 2)
+    await lose(hass, RUNNING)
+    await minutes(hass, freezer, 30)
+    assert account.marks == []
+
+
+# --------------------------------------------------------------------------
+# Back again
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("interval", [10, 3600])
+async def test_back_as_it_was_it_is_said_at_once_whatever_the_interval(
+    hass: HomeAssistant, account: Account, chosen, freezer, interval: int
+) -> None:
+    freezer.move_to(T0)
+    account.line = {RUNNING}
+    stand(hass)
+    await chosen(*LINE, min_interval=interval)
+    await wait(hass, freezer, 60)
+    await lose(hass, RUNNING)
+    await wait(hass, freezer, 400)
+    assert account.shown(RUNNING) == LOST
+
+    await change(hass, RUNNING, "off")
+    back = second()
+    await wait(hass, freezer, 3)
+    assert account.story(RUNNING)[-1] == (0.0, back)
+    assert account.shown(RUNNING) == 0.0
+    assert told_as_lost(hass) == []
+
+    # And from then on the interval is what it was.
+    await change(hass, RUNNING, "on")
+    await wait(hass, freezer, 5)
+    assert account.story(RUNNING)[-1] == (0.0, back)
+    await wait(hass, freezer, interval + 10)
+    assert account.story(RUNNING)[-1] == (1.0, back + 3)
+
+
+async def test_lost_again_after_it_was_back_it_is_marked_again(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    told = [(0.0, int(T0.timestamp()) - 3600)]
+    for _ in range(3):
+        told.append((LOST, await lose(hass, RUNNING)))
+        await wait(hass, freezer, 400)
+        await change(hass, RUNNING, "off")
+        told.append((0.0, second()))
+        await wait(hass, freezer, 60)
+    assert account.story(RUNNING) == told
+
+
+async def test_back_for_less_than_a_minute_and_lost_again_is_another_loss(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    first = await lose(hass, RUNNING)
+    await wait(hass, freezer, 400)
+    await change(hass, RUNNING, "off")
+    back = second()
+    await wait(hass, freezer, 15)
+    again = await lose(hass, RUNNING)
+    await wait(hass, freezer, 310)
+    assert account.story(RUNNING)[-3:] == [(LOST, first), (0.0, back), (LOST, again)]
+    assert account.shown(RUNNING) == LOST
+
+
+async def test_a_machine_that_slept_through_it_marks_it_when_it_is_back(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    """The first it hears is that the device is there again. No timer came before that."""
+    gone = await lose(hass, RUNNING)
+    freezer.tick(timedelta(minutes=10))
+    await change(hass, RUNNING, "off")
+    back = second()
+    await wait(hass, freezer, 20)
+    assert account.story(RUNNING)[-2:] == [(LOST, gone), (0.0, back)]
+    assert told_as_lost(hass) == []
+
+
+async def test_back_in_the_moment_the_mark_is_on_its_way_it_comes_after_it(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    async def meanwhile(_readings: list[LostReading]) -> None:
+        await change(hass, RUNNING, "off")
+
+    account.before_a_mark = meanwhile
+    gone = await lose(hass, RUNNING)
+    await wait(hass, freezer, 320)
+    assert [what for what, _ in account.story(RUNNING)] == [0.0, LOST, 0.0]
+    assert account.marks == [(RUNNING, 0.0, gone)]
+    assert account.shown(RUNNING) == 0.0
+
+
+@pytest.mark.parametrize("value", ["off", "on"])
+async def test_back_while_nobody_listened_and_with_no_recorder_its_state_goes(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer, value: str
+) -> None:
+    await lose(hass, RUNNING)
+    await wait(hass, freezer, 400)
+    await off(hass, line)
+    freezer.tick(timedelta(seconds=30))
+    await change(hass, RUNNING, value)
+    back = second()
+    freezer.tick(timedelta(seconds=30))
+    await on(hass, line, freezer)
+    await wait(hass, freezer, 70)
+    assert account.story(RUNNING)[-1] == (float(value == "on"), back)
+    assert account.shown(RUNNING) == float(value == "on")
+    assert told_as_lost(hass) == []
+
+
+# --------------------------------------------------------------------------
+# A start, a stop, a crash
+# --------------------------------------------------------------------------
+
+
+async def test_what_is_away_while_home_assistant_starts_is_lost_from_the_start_on(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    """Everything is, for a while. What was before it is this Home Assistant's own absence."""
+    await off(hass, line)
+    for entity_id in LINE:
+        await lose(hass, entity_id)
+    freezer.tick(timedelta(seconds=90))
+    await on(hass, line, freezer, takes=400)
+    has_started = second()
+    assert account.marks == []
+    await wait(hass, freezer, 60)
+    await change(hass, SPEED, 0)  # this one took a minute more
+    await wait(hass, freezer, 235)
+    assert account.marks == []
+    await wait(hass, freezer, 10)
+    assert account.marks == [(RUNNING, 0.0, has_started)]
+
+
+async def test_a_restart_does_not_mark_it_again_and_back_after_it_goes_at_once(
+    hass: HomeAssistant, account: Account, chosen, freezer
+) -> None:
+    freezer.move_to(T0)
+    account.line = {RUNNING}
+    stand(hass)
+    made = await chosen(*LINE, min_interval=3600)
+    await wait(hass, freezer, 60)
+    gone = await lose(hass, RUNNING)
+    await wait(hass, freezer, 400)
+    for _ in range(2):
+        await off(hass, made)
+        freezer.tick(timedelta(seconds=60))
+        await on(hass, made, freezer, takes=60)
+        assert told_as_lost(hass) == [RUNNING]
+        await wait(hass, freezer, 700)
+    assert account.marks == [(RUNNING, 0.0, gone)]
+
+    await change(hass, RUNNING, "off")
+    back = second()
+    await wait(hass, freezer, 3)
+    assert account.story(RUNNING)[-1] == (0.0, back)
+
+
+async def test_a_reload_does_not_start_the_five_minutes_anew(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    """Home Assistant has run all the time. It was its options that were changed."""
+    await wait(hass, freezer, 60)
+    gone = await lose(hass, RUNNING)
+    await wait(hass, freezer, 200)
+    assert await hass.config_entries.async_reload(line.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    await wait(hass, freezer, 110)
+    assert account.marks == [(RUNNING, 0.0, gone)]
+
+
+@pytest.mark.parametrize("how", ["stop", "crash"])
+async def test_a_mark_that_waits_outlives_the_run_that_made_it(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer, hass_storage, how: str
+) -> None:
+    account.down = True
+    gone = await lose(hass, RUNNING)
+    await wait(hass, freezer, 400)
+    if how == "crash":
+        await crash(hass, line, hass_storage)
+    else:
+        await off(hass, line)
+    freezer.tick(timedelta(seconds=60))
+    await on(hass, line, freezer, takes=60)
+    await wait(hass, freezer, 60)
+    assert account.marks == []
+    account.down = False
+    await wait(hass, freezer, 400)  # a start that did not reach it asks less and less often
+    assert account.marks == [(RUNNING, 0.0, gone)]
+    await wait(hass, freezer, 900)
+    assert len(account.marks) == 1
+
+
+async def test_lost_in_an_outage_right_after_a_restart_it_is_marked_too(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    """Tag Historian cannot be asked which ones it wants to know of. It said so before."""
+    await off(hass, line)
+    account.down = True
+    freezer.tick(timedelta(seconds=60))
+    await on(hass, line, freezer, takes=60)
+    await wait(hass, freezer, 60)
+    gone = await lose(hass, RUNNING)
+    await wait(hass, freezer, 400)
+    await change(hass, RUNNING, "off")
+    back = second()
+    await wait(hass, freezer, 60)
+    account.down = False
+    await wait(hass, freezer, 400)
+    assert account.story(RUNNING)[-2:] == [(LOST, gone), (0.0, back)]
+
+
+async def test_what_is_known_of_it_is_known_from_the_file_of_a_version_without_it(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer, hass_storage
+) -> None:
+    """The first run after the update: nothing has been sent of it since, and it is lost."""
+    await off(hass, line)
+    del _saved(hass_storage)["loss"]
+    freezer.tick(timedelta(seconds=60))
+    await on(hass, line, freezer)
+    await wait(hass, freezer, 60)
+    gone = await lose(hass, SPEED)
+    await wait(hass, freezer, 310)
+    assert account.marks == [(SPEED, 0.0, gone)]
+
+
+@pytest.mark.parametrize("how", ["unavailable", None], ids=str)
+async def test_of_one_that_was_lost_before_anybody_noticed_tag_historian_knows_the_last_value(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer, hass_storage, how
+) -> None:
+    """Its battery was empty when this version came. Everything else goes on, and the line with it."""
+    await change(hass, SPEED, 12.5)
+    await wait(hass, freezer, 10)
+    await off(hass, line)
+    del _saved(hass_storage)["loss"]
+    await lose(hass, SPEED, how)
+    freezer.tick(timedelta(days=3))
+    await on(hass, line, freezer, takes=60)
+    has_started = second()
+    account.signs.clear()
+    account.cannot_tell = TagHistorianAnsweredError("answered 500")
+    await wait(hass, freezer, 290)
+    assert len(account.signs) >= 4
+    account.signs.clear()
+    await wait(hass, freezer, 200)
+    assert (account.marks, account.signs) == ([], []), "it is not said that all is as it was"
+    account.cannot_tell = None
+    await wait(hass, freezer, 70)
+    assert account.marks == [(SPEED, 12.5, has_started)]
+    assert told_as_lost(hass) == [SPEED]
+    assert account.asked_what_was_last == 1
+    await minutes(hass, freezer, 30)
+    assert len(account.signs) >= 29
+    assert (len(account.marks), account.asked_what_was_last) == (1, 1)
+
+
+@pytest.mark.parametrize("known_by", ["its state", "the registry", "tag historian"])
+async def test_a_meter_that_was_lost_before_anybody_noticed_is_not_marked_either(
+    hass: HomeAssistant, account: Account, chosen, freezer, known_by: str
+) -> None:
+    """Nor one Tag Historian has nothing of."""
+    freezer.move_to(T0)
+    energy, now = "sensor.energy", dt_util.utcnow().timestamp()
+    if known_by == "its state":
+        hass.states.async_set(energy, "unavailable", {"state_class": "total"}, timestamp=now)
+    elif known_by == "the registry":
+        er.async_get(hass).async_get_or_create(
+            "sensor", "test", "energy", suggested_object_id="energy",
+            capabilities={"state_class": "total_increasing"},
+        )
+    stand(hass)
+    account.line = {RUNNING, energy}
+    if known_by != "tag historian":
+        account.stored = [f"kWh,domain=sensor,entity_id=energy value=5 {int(now) - 3600}"]
+    await chosen(*LINE, energy)
+    await minutes(hass, freezer, 30)
+    assert account.marks == []
+    assert account.asked_what_was_last == (known_by == "tag historian")
+    assert len(account.signs) >= 25
+
+
+@pytest.mark.parametrize(
+    "nonsense",
+    [
+        None,
+        [],
+        "x",
+        {"tags": 5, "last": 5, "marked": "x", "marks": {}},
+        {"tags": [None, 7], "last": [[], [RUNNING], [RUNNING, "x", 1, None], 3], "marks": [[RUNNING, 1]]},
+        {"last": [[RUNNING, float("nan"), 0, None]], "marked": [["sensor.gone", 1, 2, "m"]]},
+        {"marks": [[RUNNING, 1, True, 5]], "marked": [[RUNNING, None, None, None]]},
+    ],
+    ids=str,
+)
+async def test_nonsense_in_the_file_is_let_go_of(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer, hass_storage, nonsense
+) -> None:
+    await off(hass, line)
+    _saved(hass_storage)["loss"] = nonsense
+    freezer.tick(timedelta(seconds=60))
+    await on(hass, line, freezer)
+    await wait(hass, freezer, 60)
+    account.stored = [row for row in account.stored if not row.startswith(LOST)]
+    gone = await lose(hass, RUNNING)
+    await wait(hass, freezer, 310)
+    assert account.marks == [(RUNNING, 0.0, gone)]
+
+
+# --------------------------------------------------------------------------
+# Its place among the readings
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("how", "stops"),
+    [
+        ("", ""),
+        *((how, stops) for how in ("reload", "restart") for stops in ("lost", "marked", "back")),
+        # Not when it was lost again: nothing that is left knows that it had been back.
+        *(("crash", stops) for stops in ("marked", "back")),
+    ],
+)
+async def test_after_an_outage_everything_comes_in_the_order_it_was(
+    hass: HomeAssistant,
+    account: Account,
+    recorder,
+    line: MockConfigEntry,
+    freezer,
+    hass_storage,
+    how: str,
+    stops: str,
+) -> None:
+    """The device lost twice while nothing got through, and Home Assistant stopped in the middle."""
+
+    async def runs() -> tuple[float, int]:
+        await change(hass, RUNNING, "on")
+        recorder.record(RUNNING, "on", dt_util.utcnow())
+        return 1.0, second()
+
+    async def stop(when: str) -> None:
+        if when != stops:
+            return
+        if how == "reload":
+            assert await hass.config_entries.async_reload(line.entry_id)
+            await hass.async_block_till_done(wait_background_tasks=True)
+            return
+        if how == "crash":
+            await wait(hass, freezer, 40)  # what matters is written within half a minute
+            await crash(hass, line, hass_storage)
+        else:
+            await off(hass, line)
+        await on(hass, line, freezer)
+
+    account.down = True
+    told = [await runs()]
+    await wait(hass, freezer, 60)
+    for number in range(2):
+        told.append((LOST, await lose(hass, RUNNING)))
+        recorder.record(RUNNING, "unavailable", dt_util.utcnow())
+        await wait(hass, freezer, 60)
+        if number:
+            await stop("lost")
+        await wait(hass, freezer, 400)
+        if number:
+            await stop("marked")
+        await wait(hass, freezer, 60)
+        told.append(await runs())
+        await wait(hass, freezer, 60)
+        if number:
+            await stop("back")
+    account.down = False
+    await wait(hass, freezer, 400)
+    if stops == "lost" and how != "reload":
+        # Lost before a start: from the start on.
+        told[3] = (LOST, account.marks[-1][2])
+        assert account.marks[-1][2] > account.marks[0][2]
+    assert account.story(RUNNING)[1:] == told
+    assert account.shown(RUNNING) == 1.0
+
+
+async def test_what_other_devices_say_does_not_wait_for_it_longer_than_it_must(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    account.down = True
+    await lose(hass, RUNNING)
+    for step in range(60):
+        await wait(hass, freezer, 10)
+        await change(hass, HALL, 10 + step / 10)
+    account.down = False
+    await wait(hass, freezer, 40)
+    assert len(account.marks) == 1
+    assert [value for tag, value, _ in account.fresh if tag == HALL] == [
+        10 + step / 10 for step in range(60)
+    ]
+
+
+async def test_with_a_buffer_that_ran_over_it_still_ends_as_it_is(
+    hass: HomeAssistant, account: Account, chosen, freezer, monkeypatch
+) -> None:
+    """The return was let go of, there is no recorder to give it back, and nothing changes any more."""
+    monkeypatch.setattr(forwarder_module, "MAX_QUEUE_LENGTH", 8)
+    freezer.move_to(T0)
+    account.line = {RUNNING}
+    stand(hass)
+    await chosen(*LINE, min_interval=3600 * 24)
+    await wait(hass, freezer, 60)
+    account.down = True
+    gone = await lose(hass, RUNNING)
+    await wait(hass, freezer, 400)
+    await change(hass, RUNNING, "off")
+    hass.states.async_remove(HALL)
+    for step in range(20):
+        # Each of them another entity's first: no interval holds it back.
+        account.line.add(HALL)
+        await wait(hass, freezer, 310)
+        async_get_stats(hass, "test_entry")
+        hass.config_entries.async_entries(DOMAIN)[0].runtime_data.forwarder._last_sent.pop(HALL, None)
+        stood(hass, HALL, step, timedelta())
+        await spin(3)
+    assert async_get_stats(hass, "test_entry").dropped_overflow > 0
+    account.down = False
+    await wait(hass, freezer, 200)
+    assert account.marks == [(RUNNING, 0.0, gone)]
+    assert account.shown(RUNNING) == 0.0
+
+
+async def test_read_back_from_the_recorder_it_is_in_its_place_too(
+    hass: HomeAssistant, account: Account, chosen, recorder, freezer, monkeypatch
+) -> None:
+    """The buffer ran over in an outage in which the device was lost twice."""
+    monkeypatch.setattr(forwarder_module, "MAX_QUEUE_LENGTH", 10)
+    freezer.move_to(T0)
+    account.line = {RUNNING}
+    stand(hass)
+    await chosen(*LINE)
+    await wait(hass, freezer, 60)
+
+    async def recorded(entity_id: str, value) -> None:
+        await change(hass, entity_id, value)
+        recorder.record(entity_id, str(value), dt_util.utcnow())
+
+    account.down = True
+    told = []
+    for number in range(2):
+        told.append((LOST, await lose(hass, RUNNING)))
+        for step in range(40):
+            await wait(hass, freezer, 10)
+            await recorded(HALL, number * 100 + step)
+        await recorded(RUNNING, "off")
+        told.append((0.0, second()))
+        for step in range(40):
+            await wait(hass, freezer, 10)
+            await recorded(HALL, number * 100 + 50 + step)
+    account.down = False
+    await wait(hass, freezer, 300)
+    assert async_get_stats(hass, "test_entry").dropped_overflow > 0
+    assert account.story(RUNNING)[1:] == told
+    assert account.shown(RUNNING) == 0.0
+
+
+async def test_it_waits_until_tag_historian_has_said_what_it_has(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    """A reading of it was cut off on its way. It is older than the mark, and may have to go again."""
+    await wait(hass, freezer, 20)
+
+    async def cut(_body: str) -> WriteResult | None:
+        raise TagHistorianUnansweredError("cut off")
+
+    account.before = cut
+    await change(hass, RUNNING, "on")
+    heard = second()
+    await wait(hass, freezer, 3)
+    account.before = None
+    account.cannot_tell = TagHistorianConnectionError("a gateway in front of it")
+    gone = await lose(hass, RUNNING)
+    await wait(hass, freezer, 400)
+    assert account.marks == []
+    account.cannot_tell = None
+    await wait(hass, freezer, 60)
+    assert account.story(RUNNING)[-2:] == [(1.0, heard), (LOST, gone)]
+
+
+# --------------------------------------------------------------------------
+# When it is not taken
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("answer", "again_in", "at_most", "card"),
+    [
+        (TagHistorianAuthError("no"), 30, 40, "reauth"),
+        (TagHistorianConnectionError("no route"), 30, 40, ""),
+        (TagHistorianBusyError("busy", retry_after=200), 200, 210, ""),
+        (TagHistorianAllowanceError("spent"), 900, 910, "daily_quota"),
+        (TagHistorianAnsweredError("500"), 60, 80, ""),
+        (ValueError("nobody thought of this"), 60, 80, ""),
+    ],
+    ids=lambda value: type(value).__name__ if isinstance(value, Exception) else str(value),
+)
+async def test_it_goes_again_when_it_is_time_and_nobody_is_told_that_all_is_as_it_was(
+    hass: HomeAssistant,
+    account: Account,
+    line: MockConfigEntry,
+    freezer,
+    answer: Exception,
+    again_in: int,
+    at_most: int,
+    card: str,
+) -> None:
+    tried: list[int] = []
+
+    async def no(_readings: list[LostReading]) -> None:
+        tried.append(second())
+        if len(tried) == 1:
+            raise answer
+
+    account.before_a_mark = no
+    gone = await lose(hass, RUNNING)
+    await wait(hass, freezer, 303)
+    assert len(tried) == 1
+    account.signs.clear()
+    if card == "reauth":
+        flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+        assert [flow["context"]["source"] for flow in flows] == [SOURCE_REAUTH]
+    elif card:
+        assert any(card in issue_id for _, issue_id in ir.async_get(hass).issues)
+    while len(tried) == 1 and second() - tried[0] < 2000:
+        assert account.signs == []
+        await wait(hass, freezer, 5)
+    assert again_in <= tried[1] - tried[0] <= at_most
+    assert account.marks == [(RUNNING, 0.0, gone)]
+    await minutes(hass, freezer, 2)
+    assert len(account.signs) >= 1
+    assert not any("daily_quota" in issue_id for _, issue_id in ir.async_get(hass).issues)
+    assert async_get_stats(hass, line.entry_id).last_error == ""
+
+
+async def test_one_that_is_never_taken_is_tried_less_and_less_and_holds_up_no_reading(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer, caplog
+) -> None:
+    tried: list[int] = []
+
+    async def no(_readings: list[LostReading]) -> None:
+        tried.append(second())
+        raise TagHistorianAnsweredError("/api/measurements/batch answered 400")
+
+    account.before_a_mark = no
+    await lose(hass, RUNNING)
+    await wait(hass, freezer, 310)
+    account.signs.clear()
+    for step in range(60):
+        await change(hass, HALL, 10 + step / 10)
+        await wait(hass, freezer, 60)
+    assert len(tried) <= 9
+    assert [value for tag, value, _ in account.fresh if tag == HALL] == [
+        10 + step / 10 for step in range(60)
+    ]
+    assert account.signs == [], "not everything is as it was, and that could not be told"
+    assert why_not(hass) == "readings are waiting to be sent"
+    warned = [row for row in caplog.records if row.levelname == "WARNING" and RUNNING in row.message]
+    assert 1 <= len(warned) <= 2, "once an hour"
+
+    # Back: that says all there is to say, and nothing is left of the mark.
+    await change(hass, RUNNING, "off")
+    back = second()
+    await wait(hass, freezer, 3)
+    assert account.story(RUNNING)[-1] == (0.0, back)
+    count = len(tried)
+    await minutes(hass, freezer, 30)
+    assert (len(tried), account.marks) == (count, [])
+    assert len(account.signs) >= 25
+
+
+async def test_refused_together_each_is_tried_by_itself(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    tried: list[list[str]] = []
+
+    async def not_that_one(readings: list[LostReading]) -> None:
+        tried.append([row.tag for row in readings])
+        if any(row.tag == SPEED for row in readings):
+            raise TagHistorianAnsweredError("/api/measurements/batch answered 400")
+
+    account.before_a_mark = not_that_one
+    await lose(hass, SPEED)
+    await lose(hass, RUNNING)
+    await wait(hass, freezer, 303)
+    assert tried == [[SPEED, RUNNING]]
+    await wait(hass, freezer, 600)
+    assert [tag for tag, _, _ in account.marks] == [RUNNING]
+    assert all(len(tags) == 1 for tags in tried[1:])
+    assert told_as_lost(hass) == [RUNNING]
+
+
+async def test_one_ahead_of_its_clock_is_refused_alone_and_told_later(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    ahead = True
+
+    async def the_second(readings: list[LostReading]) -> set[int]:
+        return {index for index, row in enumerate(readings) if row.tag == RUNNING and ahead}
+
+    account.before_a_mark = the_second
+    await lose(hass, SPEED)
+    gone = await lose(hass, RUNNING)
+    await wait(hass, freezer, 310)
+    assert [tag for tag, _, _ in account.marks] == [SPEED]
+    ahead = False
+    await wait(hass, freezer, 120)
+    assert account.marks[1:] == [(RUNNING, 0.0, gone)]
+
+
+async def test_a_tag_that_is_not_there_any_more_keeps_nobody_from_asking_again(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    """It was deleted in Tag Historian, and the plan is full. Nothing goes by it."""
+
+    async def no_room(readings: list[LostReading]) -> None:
+        if any(row.tag == SPEED for row in readings):
+            account.line = {RUNNING}
+            raise TagHistorianNoTagError("answered 402", tag=SPEED)
+
+    account.before_a_mark = no_room
+    await lose(hass, SPEED)
+    gone = await lose(hass, RUNNING)
+    await wait(hass, freezer, 303)
+    assert account.marks == [(RUNNING, 0.0, gone)], "at once, without the other"
+    account.signs.clear()
+    await minutes(hass, freezer, 30)
+    assert len(account.marks) == 1
+    assert len(account.signs) >= 29
+
+
+async def test_a_tag_named_in_a_refusal_that_none_is_for_is_a_refusal_like_any_other(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    tried = []
+
+    async def no_room(_readings: list[LostReading]) -> None:
+        tried.append(second())
+        raise TagHistorianNoTagError("answered 402", tag="another.one")
+
+    account.before_a_mark = no_room
+    await lose(hass, RUNNING)
+    await wait(hass, freezer, 900)
+    assert 1 < len(tried) < 6
+
+
+# --------------------------------------------------------------------------
+# Which ones Tag Historian wants to be told of
+# --------------------------------------------------------------------------
+
+
+async def test_a_line_made_while_a_device_is_lost_learns_since_when(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    await change(hass, HALL, 21)
+    await wait(hass, freezer, 30)
+    gone = await lose(hass, HALL)
+    await minutes(hass, freezer, 60)
+    assert account.marks == []
+    account.line = {RUNNING, HALL}
+    await minutes(hass, freezer, 2)
+    assert account.marks == [(HALL, 21.0, gone)]
+
+
+async def test_a_line_that_is_deleted_while_a_mark_waits_does_not_get_it(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    """And a device marked before that is back is said to be back all the same."""
+    await lose(hass, RUNNING)
+    await wait(hass, freezer, 310)
+    assert len(account.marks) == 1
+    await lose(hass, SPEED)
+    forwarder = line.runtime_data.forwarder
+    account.before_a_mark = _refuse
+    await wait(hass, freezer, 310)
+    assert len(forwarder._marks) == 1
+    forwarder.loss.want(frozenset())
+    assert forwarder._marks == []
+    account.line = None
+    await minutes(hass, freezer, 20)
+    assert len(account.marks) == 1
+    await change(hass, RUNNING, "off")
+    back = second()
+    await wait(hass, freezer, 3)
+    assert account.story(RUNNING)[-1] == (0.0, back)
+
+
+async def _refuse(_readings: list[LostReading]) -> None:
+    raise TagHistorianAnsweredError("answered 400")
+
+
+# --------------------------------------------------------------------------
+# Another name, another device, another time
+# --------------------------------------------------------------------------
+
+
+async def test_a_renamed_entity_is_not_lost_under_its_old_name(
+    hass: HomeAssistant, account: Account, chosen, freezer
+) -> None:
+    freezer.move_to(T0)
+    old, new = "sensor.press", "sensor.press_4"
+    er.async_get(hass).async_get_or_create("sensor", "test", "press", suggested_object_id="press")
+    stood(hass, old, 5, timedelta(hours=1))
+    account.line = {old}
+    made = await chosen(old)
+    made.runtime_data.client.async_get_tag_index.return_value = {old: old}
+    await wait(hass, freezer, 60)
+
+    er.async_get(hass).async_update_entity(old, new_entity_id=new)
+    hass.states.async_remove(old)
+    stood(hass, new, 5, timedelta())
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert made.options[CONF_ENTITIES] == [new]
+    await wait(hass, freezer, 900)
+    assert account.marks == []
+
+    # Lost, it is marked in the tag its readings go to.
+    gone = await lose(hass, new)
+    await wait(hass, freezer, 310)
+    assert account.marks == [(old, 5.0, gone)]
+
+
+async def test_renamed_while_it_is_lost_it_is_not_marked_again_and_comes_back(
+    hass: HomeAssistant, account: Account, chosen, freezer
+) -> None:
+    freezer.move_to(T0)
+    old, new = "sensor.press", "sensor.press_4"
+    er.async_get(hass).async_get_or_create("sensor", "test", "press", suggested_object_id="press")
+    stood(hass, old, 5, timedelta(hours=1))
+    account.line = {old}
+    made = await chosen(old, min_interval=3600)
+    made.runtime_data.client.async_get_tag_index.return_value = {old: old}
+    await wait(hass, freezer, 60)
+    gone = await lose(hass, old)
+    await wait(hass, freezer, 400)
+
+    er.async_get(hass).async_update_entity(old, new_entity_id=new)
+    hass.states.async_remove(old)
+    stood(hass, new, "unavailable", timedelta())
+    await hass.async_block_till_done(wait_background_tasks=True)
+    await wait(hass, freezer, 900)
+    assert account.marks == [(old, 5.0, gone)]
+    assert told_as_lost(hass) == [new]
+    await change(hass, new, 5)
+    await wait(hass, freezer, 3)
+    assert account.shown(old) == 5.0
+    assert told_as_lost(hass) == []
+
+
+async def test_a_mark_that_readings_have_gone_past_does_not_come_after_them(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer, hass_storage
+) -> None:
+    """It was refused, the readings went without it, their answer never came - and then the power went."""
+    account.before_a_mark = _refuse
+    await lose(hass, RUNNING)
+    await wait(hass, freezer, 310)
+    await wait(hass, freezer, 40)  # written down
+    key = f"tag_historian.{line.entry_id}.forwarder"
+    disk = copy.deepcopy(hass_storage[key])
+    assert len(disk["data"]["loss"]["marks"]) == 1
+
+    async def cut(body: str) -> WriteResult | None:
+        account.stored.extend(body.splitlines())
+        raise TagHistorianUnansweredError("cut off")
+
+    account.before = cut
+    await change(hass, RUNNING, "off")
+    await wait(hass, freezer, 3)
+    account.before = account.before_a_mark = None
+    await off(hass, line)
+    hass_storage[key] = disk
+    freezer.tick(timedelta(seconds=60))
+    await on(hass, line, freezer)
+    await wait(hass, freezer, 1000)
+    assert account.marks == []
+    assert account.shown(RUNNING) == 0.0
+
+
+@pytest.mark.parametrize("measured_before", [False, True])
+async def test_the_one_that_takes_its_place_undoes_the_mark(
+    hass: HomeAssistant, account: Account, chosen, freezer, measured_before: bool
+) -> None:
+    """A replaced device (replacements.py): its successor goes on in the same history."""
+    freezer.move_to(T0)
+    old, new = "sensor.old_press", "sensor.new_press"
+    stood(hass, old, 5, timedelta(hours=1))
+    account.line = {old, new}
+    made = await chosen(old, min_interval=3600)
+    await wait(hass, freezer, 60)
+    if measured_before:
+        stood(hass, new, 5, timedelta(minutes=1))
+    gone = await lose(hass, old, None)
+    await wait(hass, freezer, 400)
+    assert account.marks == [(old, 5.0, gone)]
+
+    # What the card's answer does, once Tag Historian has renamed the tag.
+    if not measured_before:
+        stood(hass, new, 5, timedelta(minutes=1))
+    made.runtime_data.forwarder.succeed(old, new, since=T0.timestamp())
+    account.stored = [row.replace("old_press", "new_press") for row in account.stored]
+    hass.config_entries.async_update_entry(made, options={**made.options, CONF_ENTITIES: [new]})
+    await hass.async_block_till_done(wait_background_tasks=True)
+    await wait(hass, freezer, 130)
+    assert account.shown(new) == 5.0
+    assert told_as_lost(hass) == []
+    await minutes(hass, freezer, 30)
+    assert len(account.marks) == 1
+
+
+async def test_with_the_clock_put_back_a_mark_does_not_outlast_the_device(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    """The clock was an hour fast. What waits is stamped with a time that is still to come."""
+    account.down = True
+    await lose(hass, RUNNING)
+    await wait(hass, freezer, 400)
+    await put_back(hass, freezer, timedelta(hours=1))
+    await wait(hass, freezer, 130)
+    await change(hass, RUNNING, "off")
+    back = second()
+    await wait(hass, freezer, 130)
+    account.down = False
+    await wait(hass, freezer, 60)
+    assert [what for what, _ in account.story(RUNNING)] == [0.0, LOST, 0.0]
+    assert account.story(RUNNING)[-1] == (0.0, back)
+    assert account.marks[0][2] < back
+    assert account.shown(RUNNING) == 0.0
+    await wait(hass, freezer, 7200)
+    assert account.shown(RUNNING) == 0.0
+    assert len(account.marks) == 1
+
+
+async def test_a_refused_mark_rests_no_longer_for_a_clock_that_was_put_back(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    account.before_a_mark = _refuse
+    await lose(hass, RUNNING)
+    await wait(hass, freezer, 310)
+    account.before_a_mark = None
+    await put_back(hass, freezer, timedelta(days=1))
+    await wait(hass, freezer, 130)
+    assert len(account.marks) == 1
+
+
+# --------------------------------------------------------------------------
+# Whatever happens
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("seed", range(int(os.environ.get("NO_LOSS_SEEDS", "40"))))
+async def test_whatever_happens_a_tag_ends_as_its_device_is(
+    hass: HomeAssistant, started, recorder, freezer, hass_storage, entry, monkeypatch, seed: int
+) -> None:
+    """Losses, returns, outages, answers that never came, stops, crashes, a buffer that is too small."""
+    freezer.move_to(T0)
+    dice = random.Random(f"loss {seed}")
+    monkeypatch.setattr(forwarder_module, "MAX_QUEUE_LENGTH", dice.choice([6, 5000]))
+    interval = dice.choice([0, 10, 900])
+    server = Account()
+    devices = {"binary_sensor.a": "off", "binary_sensor.b": "on", "sensor.c": "7"}
+    server.line = {"binary_sensor.a", "sensor.c"}
+    # What each of them was, from when: a state, or None.
+    was: dict[str, list[tuple[float, str | None]]] = {entity_id: [] for entity_id in devices}
+    runs: list[float] = []
+    # Of each time it was said: for when, how much was stored by then, and whether
+    # it was known which tags are to be told of.
+    said: list[tuple[float, int, bool]] = []
+    say = server.async_say_alive
+
+    def report(entity_id: str, value: str | None) -> None:
+        now, before = dt_util.utcnow(), hass.states.get(entity_id)
+        if value is None and dice.random() < 0.3:
+            hass.states.async_remove(entity_id)
+        else:
+            hass.states.async_set(entity_id, value or dice.choice(["unavailable", "unknown"]))
+        if (after := hass.states.get(entity_id)) is before:
+            return  # what it says again is no change, and is recorded nowhere
+        if after is not None:
+            recorder.record(entity_id, after.state, now)
+        was[entity_id].append((now.timestamp(), value))
+
+    async def note(at: datetime) -> AliveAnswer | None:
+        said.append((at.timestamp(), len(server.stored), bool(forwarder.loss.tags)))
+        return await say(at)
+
+    async def trouble(body: str) -> WriteResult | None:
+        kind = dice.choice(["ok"] * 8 + ["lost", "landed", "error", "busy"])
+        if kind == "landed":
+            server.stored.extend(body.splitlines())
+        if kind in ("lost", "landed"):
+            raise TagHistorianUnansweredError("cut off")
+        if kind == "error":
+            return WriteResult(WriteOutcome.SERVER_ERROR, message="500")
+        if kind == "busy":
+            return WriteResult(WriteOutcome.UNAVAILABLE, retry_after=5)
+        return None
+
+    async def trouble_with_marks(_readings: list[LostReading]) -> None:
+        kind = dice.choice(["ok"] * 6 + ["cut", "error", "busy"])
+        if kind == "cut":
+            raise TagHistorianConnectionError("cut off")
+        if kind == "error":
+            raise TagHistorianAnsweredError("answered 500")
+        if kind == "busy":
+            raise TagHistorianBusyError("busy", retry_after=5)
+
+    async def begin():
+        hass.data.pop(f"{DOMAIN}_started", None)
+        runs.append(dt_util.utcnow().timestamp())
+        forwarder = await started(server, entities=list(devices), min_interval=interval)
+        return forwarder, SignOfLife(hass, entry, forwarder, list(devices)).async_start()
+
+    def step_seconds() -> float:
+        return dice.choice([1, 2.5, 20, 90, 280, 330, 900])
+
+    for entity_id, value in devices.items():
+        report(entity_id, value)
+    freezer.tick(timedelta(seconds=30))
+    server.before, server.before_a_mark = trouble, trouble_with_marks
+    server.async_say_alive = note
+    forwarder, stop = await begin()
+    for _ in range(45):
+        freezer.tick(timedelta(seconds=step_seconds()))
+        step = dice.choice(
+            ["lose"] * 4 + ["back"] * 5 + ["quiet"] * 4 + ["down", "up", "up", "stop", "kill"]
+        )
+        entity_id = dice.choice(list(devices))
+        if step == "lose":
+            report(entity_id, None)
+        elif step == "back":
+            if dice.random() < 0.4:
+                devices[entity_id] = (
+                    str(dice.randrange(100)) if entity_id == "sensor.c" else dice.choice(["on", "off"])
+                )
+            report(entity_id, devices[entity_id])
+        elif step == "quiet":
+            await drain(hass, freezer, dice.choice([1, 3, 12, 25]))
+        elif step in ("down", "up"):
+            server.down = step == "down"
+        else:
+            stop()
+            if step == "stop":
+                await forwarder.async_shutdown()
+            else:
+                kill(forwarder, hass_storage)
+            if dice.random() < 0.5:
+                freezer.tick(timedelta(seconds=step_seconds()))
+                report(entity_id, dice.choice([None, devices[entity_id]]))
+            freezer.tick(timedelta(seconds=dice.choice([1, 45])))
+            forwarder, stop = await begin()
+        await spin()
+    server.before = server.before_a_mark = None
+    server.down = False
+    await drain(hass, freezer, 60)
+    stop()
+    now = dt_util.utcnow().timestamp()
+
+    def missing(entity_id: str, at: float) -> float | None:
+        """Since when it had had no state at that time, if it had none."""
+        since = None
+        for when, value in was[entity_id]:
+            if when > at:
+                break
+            since = None if value is not None else since if since is not None else when
+        return since
+
+    for entity_id in devices:
+        story = server.story(entity_id)
+        assert [at for _, at in story] == sorted(at for _, at in story), f"{entity_id}: in order"
+        for what, at in story:
+            if what != LOST:
+                continue
+            assert entity_id in server.line
+            # Without a state then, and for five minutes from the later of that and the start.
+            since = missing(entity_id, at)
+            assert since is not None, f"{entity_id} was there at {at}"
+            until = min((w for w, v in was[entity_id] if w > at and v is not None), default=now)
+            assert until - at >= 299, f"{entity_id} was back after {until - at} seconds"
+        since = missing(entity_id, now)
+        if since is None:
+            value = state_to_value(hass.states.get(entity_id).state, entity_id.partition(".")[0])
+            assert server.shown(entity_id) == value, f"{entity_id} is there"
+        elif entity_id in server.line:
+            assert server.shown(entity_id) == LOST, f"{entity_id} is gone"
+        else:
+            assert server.shown(entity_id) != LOST
+
+    # And whenever it was said that all was as it was, that was so: what had been
+    # gone for five minutes had been marked. But for the first time ever, which is
+    # answered with what is to be marked.
+    assert any(known for _, _, known in said)
+    for at, stored, known in said:
+        began = max(run for run in runs if run <= at)
+        for entity_id in server.line if known else ():
+            since = missing(entity_id, at)
+            if since is None or at - max(since, began) < 300:
+                continue
+            told = [
+                row for row in server.stored[:stored] if server.name(row) == entity_id
+            ]
+            assert told and told[-1].startswith(LOST), f"{entity_id} at {at}"

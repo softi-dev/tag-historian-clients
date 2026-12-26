@@ -84,8 +84,6 @@ class SignOfLife:
         self._selected = selected
         self._stats = forwarder.stats
         self._every: float = EVERY_SECONDS
-        # The tags the account's production lines go by.
-        self._tags: frozenset[str] = frozenset()
         # When Tag Historian last took a reading, when it was last told this,
         # whatever came of it, and before when it is not to be told again.
         self._heard_at = float("-inf")
@@ -154,7 +152,8 @@ class SignOfLife:
         if (left := self._due() - now) > 0:
             self._look_in(left)
             return
-        waiting = self._forwarder.waiting_since(self._tags)
+        self._forwarder.loss.look()  # one that is lost is told of first
+        waiting = self._forwarder.waiting_since()
         if waiting is not None and not (after_a_batch and now - waiting <= FRESH_SECONDS):
             why = "readings are waiting to be sent"
         elif not self._forwarder.wire_free:
@@ -219,11 +218,11 @@ class SignOfLife:
     def _answered(self, answer: AliveAnswer | None) -> None:
         if answer is None:
             self._not_before = self._now() + NOT_KNOWN_SECONDS
-            self._tags = frozenset()
             self._because = "this Tag Historian does not take it"
+            self._forwarder.loss.want(frozenset())
         else:
             self._every = min(max(answer.every_seconds, EVERY_LEAST_SECONDS), EVERY_MOST_SECONDS)
-            self._tags = answer.tell_if_lost or frozenset()
+            self._forwarder.loss.want(answer.tell_if_lost or frozenset())
             if answer.tell_if_lost is None:
                 self._because = "the account has no production line"
             else:

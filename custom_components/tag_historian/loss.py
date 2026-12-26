@@ -1,0 +1,456 @@
+"""The mark that a device is gone, for the tags a production line goes by.
+
+A device this Home Assistant has lost contact with has no state: it is
+unavailable, or unknown, or its entity is not there at all. That is no reading
+and nothing is sent for it, so in Tag Historian its tag keeps the value it had.
+Nothing tells that from a value that does not change - least of all this Home
+Assistant, which says every minute that what it has not sent is as it was
+(sign_of_life.py). A machine whose sensor has lost its power would run for as
+long as that lasts.
+
+So one reading more goes for it: the value it was sent last, the time it was
+lost, and a status that says that there is no contact with it
+(:data:`.api.STATUS_NO_COMMUNICATION`). Tag Historian takes no value from it. The
+tag has none from then on, until the next reading of it.
+
+FOR WHICH ONES. Tag Historian says so, in its answer to the sign of life: the
+tags the account's production lines go by. For no other, for the mark is a
+reading and counts as one. And not for a counter or a meter: what it stands at
+is as true while nobody can read it.
+
+WHEN. After LOST_SECONDS without a state, so that one that comes and goes is
+left alone; and counted from when Home Assistant had started, because until then
+nothing it is connected to is there. What was before that is this Home
+Assistant's own absence, and the mark is not for that: it has the time of the
+start then.
+
+ONCE, and again only when the entity has been back. What has been marked is
+saved, so that neither a reload nor a restart marks it a second time.
+
+THE LAST VALUE is the one that was sent last. Of one that was lost before this
+could hear of it - it was away when this version came, or when the line was made
+- it is not known here, and Tag Historian is asked. Until it has answered, it is
+not told that all is as it was.
+
+AND BACK AGAIN. What comes back most often comes back as it was, and a state
+that is the same as the one before it is not always sent: the minimum interval
+is for that. Here it always is, at once (:meth:`LossWatch.stands_lost`). Nor does
+it hang on hearing of it: one that is back while no one listened - in the middle
+of a restart, say - is found, and its present state goes.
+
+Where a mark has its place among the readings, and what becomes of one that is
+not taken, is the forwarder's (:meth:`StateForwarder.mark_lost`).
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, replace
+from datetime import datetime
+from typing import TYPE_CHECKING, Any, Final
+
+from homeassistant.core import CALLBACK_TYPE, HassJob, HomeAssistant, State, callback
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.start import async_at_started
+from homeassistant.util import dt as dt_util
+
+from .api import LastReading
+from .const import DOMAIN, LOGGER
+from .history import METER_STATE_CLASSES
+from .line_protocol import is_missing_state, state_to_value, unit_text
+
+if TYPE_CHECKING:
+    from .forwarder import StateForwarder
+
+# How long an entity has no state before it is marked.
+LOST_SECONDS = 5 * 60
+# How often it is looked whether one that is marked is back, unheard.
+LOOK_SECONDS = 60
+
+# hass.data key: when this Home Assistant had started, in epoch seconds. An entry
+# may be set up long after that, or again. NOT in hass.data[DOMAIN], which holds
+# one ForwarderStats per entry id and nothing else (async_get_stats).
+_STARTED: Final = f"{DOMAIN}_started"
+
+
+@dataclass(eq=False)
+class Mark:
+    """That one entity is lost, on its way to Tag Historian."""
+
+    entity_id: str
+    # When it was lost, to the second, and after every reading of it from before.
+    at: int
+    # The value it was sent last, and the unit that was in.
+    value: float
+    unit: str | None = None
+    # How many times it was refused, and before when it is not tried again.
+    refusals: int = 0
+    not_before: float = float("-inf")
+
+
+def _reading(saved: Any) -> LastReading | None:
+    """One read back from the file, if it is one."""
+    if not isinstance(saved, list) or len(saved) != len(LastReading._fields):
+        return None
+    if not all(isinstance(n, int | float) and math.isfinite(n) for n in saved[:2]):
+        return None
+    return LastReading(saved[0], saved[1], unit_text(saved[2]))
+
+
+def is_meter(entity_id: str, attributes: Mapping[str, Any]) -> bool:
+    """Whether what an entity says is a count, which stands while nobody reads it."""
+    return (
+        entity_id.startswith("counter.")
+        or str(attributes.get("state_class") or "") in METER_STATE_CLASSES
+    )
+
+
+class LossWatch:
+    """Knows which of a forwarder's entities have no state, and has it mark them.
+
+    By the entities' ids as they are selected. The forwarder tells it what it
+    hears of them, what it sends, and what Tag Historian has taken.
+    """
+
+    def __init__(self, hass: HomeAssistant, forwarder: StateForwarder) -> None:
+        self.hass = hass
+        self._forwarder = forwarder
+        # The tags Tag Historian wants to be told of (:meth:`want`).
+        self.tags: frozenset[str] = frozenset()
+        # Since when each entity that has no state has had none. Of all of them:
+        # a line may come to go by one that is lost already.
+        self._lost: dict[str, float] = {}
+        # The newest mark of each entity that Tag Historian has taken no reading
+        # of since.
+        self._marked: dict[str, Mark] = {}
+        # The newest reading there is of each. None: it is not to be marked,
+        # because it is a meter, or because Tag Historian has nothing of it or
+        # has it as lost already.
+        self._last: dict[str, LastReading | None] = {}
+        # Since when those are lost that are not in there: they were lost before
+        # this could hear of them. Tag Historian is asked what it has.
+        self.unknown: dict[str, float] = {}
+        self._asking = False
+        self._started: float | None = None
+        self._unsub_started: CALLBACK_TYPE | None = None
+        self._unsub_timer: CALLBACK_TYPE | None = None
+        self._stopped = False
+
+    # ------------------------------------------------------------------
+    # From one run to the next
+    # ------------------------------------------------------------------
+
+    def restore(self, saved: Any, renamed: Mapping[str, str]) -> list[Mark]:
+        """Take up what :meth:`saved` gave. The marks that were still to be sent.
+
+        ``renamed`` are the entities that have another id since. What is of an
+        entity that is no longer selected is let go of. One that is gone, and
+        whose id something else has now, is not told apart from that: they are
+        sent to one tag, and it is the tag that is marked.
+        """
+
+        def rows(key: str) -> list[Any]:
+            found = saved.get(key) if isinstance(saved, dict) else None
+            return found if isinstance(found, list) else []
+
+        def readings(key: str) -> list[tuple[str, LastReading]]:
+            """Those of the entities that are selected, as far as they can be read."""
+            return [
+                (entity_id, reading)
+                for row in rows(key)
+                if isinstance(row, list)
+                and row
+                and (entity_id := renamed.get(str(row[0]), str(row[0])))
+                in self._forwarder.entity_ids
+                and (reading := _reading(row[1:])) is not None
+            ]
+
+        def marks(key: str) -> list[Mark]:
+            return [
+                Mark(entity_id, int(at), value, unit)
+                for entity_id, (at, value, unit) in readings(key)
+            ]
+
+        # Until it is answered anew: it may be a while before it can be asked.
+        self.tags = frozenset(map(str, rows("tags")))
+        self._last.update(readings("last"))
+        self._marked.update((mark.entity_id, mark) for mark in marks("marked"))
+        waiting = marks("marks")
+        for mark in waiting:
+            newest = self._marked.get(mark.entity_id)
+            if newest is not None and newest.at == mark.at:
+                self._marked[mark.entity_id] = mark  # one and the same
+        self._forwarder.stats.told_as_lost = sorted(
+            self._marked.keys() - {mark.entity_id for mark in waiting}
+        )
+        return waiting
+
+    def saved(self, waiting: list[Mark]) -> dict[str, Any]:
+        """What the next run needs to know. Next to nothing, where there is no production line."""
+
+        def rows(marks: Iterable[Mark]) -> list[list[Any]]:
+            return [[mark.entity_id, mark.at, mark.value, mark.unit] for mark in marks]
+
+        return {
+            "tags": sorted(self.tags),
+            "last": [
+                [entity_id, *last]
+                for entity_id, last in self._last.items()
+                if last is not None and self._forwarder.tag_of(entity_id) in self.tags
+            ],
+            "marked": rows(self._marked.values()),
+            "marks": rows(waiting),
+        }
+
+    # ------------------------------------------------------------------
+    # What it is told
+    # ------------------------------------------------------------------
+
+    @callback
+    def async_listen(self) -> None:
+        """The forwarder listens from here on: who is lost already?"""
+        now = dt_util.utcnow()
+        for entity_id in self._forwarder.entity_ids:
+            state = self.hass.states.get(entity_id)
+            if state is None or is_missing_state(state.state):
+                since = now if state is None else state.last_changed
+                self._lost[entity_id] = since.timestamp()
+        self._unsub_started = async_at_started(self.hass, self._on_started)
+
+    @callback
+    def _on_started(self, hass: HomeAssistant) -> None:
+        self._started = hass.data.setdefault(_STARTED, dt_util.utcnow().timestamp())
+        self.look()
+
+    @callback
+    def async_stop(self) -> None:
+        self._stopped = True
+        if self._unsub_started is not None:
+            self._unsub_started()
+            self._unsub_started = None
+        if self._unsub_timer is not None:
+            self._unsub_timer()
+            self._unsub_timer = None
+
+    @callback
+    def heard(self, entity_id: str, state: State | None, at: datetime) -> None:
+        """An entity has another state now, or none."""
+        if state is not None and not is_missing_state(state.state):
+            since = self._lost.pop(entity_id, None)
+            if since is not None and self._started is not None and self._last.get(entity_id):
+                # Its time may have been up unseen: a machine that slept.
+                self._consider(entity_id, since, at.timestamp())
+        elif entity_id not in self._lost:
+            self._lost[entity_id] = at.timestamp()
+            if self.tags and self._started is not None and self._unsub_timer is None:
+                # One that runs is due before this one's time is up. All of
+                # them may go at once, with the one thing they come through.
+                self._look_in(LOST_SECONDS)
+
+    @callback
+    def sends(self, entity_id: str, state: State, value: float) -> None:
+        """A reading of it is to be sent."""
+        if is_meter(entity_id, state.attributes):
+            self._last[entity_id] = None
+            return
+        stamp = state.last_updated.timestamp()
+        last = self._last.get(entity_id)
+        if last is not None and stamp < last.stamp <= dt_util.utcnow().timestamp():
+            return  # read back from the recorder, and older than what is known
+        unit = unit_text(state.attributes.get("unit_of_measurement"))
+        self._last[entity_id] = LastReading(stamp, value, unit)
+
+    @callback
+    def taken(self, entity_id: str, stamp: float) -> None:
+        """Tag Historian has a reading of it from ``stamp``: is that one from after the mark?
+
+        From the next second on: to the second is what it says of its newest
+        reading, and that may be the mark itself.
+        """
+        mark = self._marked.get(entity_id)
+        if mark is not None and stamp >= mark.at + 1:
+            del self._marked[entity_id]
+            self._tell_of(entity_id, lost=False)
+
+    @callback
+    def mark_taken(self, mark: Mark) -> None:
+        """Tag Historian has a mark."""
+        if mark.entity_id in self._marked:
+            self._tell_of(mark.entity_id, lost=True)
+
+    def _tell_of(self, entity_id: str, *, lost: bool) -> None:
+        """For the diagnostic sensor. Another list each time: Home Assistant keeps the one it was given."""
+        told = {*self._forwarder.stats.told_as_lost} - {entity_id}
+        self._forwarder.stats.told_as_lost = sorted(told | {entity_id} if lost else told)
+
+    @callback
+    def want(self, tags: frozenset[str]) -> None:
+        """Tag Historian has said which tags it wants to be told of. None, where it has no line."""
+        known, self.tags = self.tags, tags
+        if tags - known:
+            self._take_present_states()
+        if tags != known:
+            self._forwarder.save_loss()
+        self._forget(lambda tag: tag not in tags)
+        self.look()
+
+    def _take_present_states(self) -> None:
+        """Of one that has sent nothing since this started, the state it is in is the last one.
+
+        Tag Historian has the tag, so something of it has been sent.
+        """
+        for entity_id in self._forwarder.entity_ids:
+            if self._last.get(entity_id) or self._forwarder.tag_of(entity_id) not in self.tags:
+                continue
+            self._last.pop(entity_id, None)
+            state = self.hass.states.get(entity_id)
+            value = None if state is None else state_to_value(state.state, state.domain)
+            if state is not None and value is not None:
+                self.sends(entity_id, state, value)
+
+    @callback
+    def no_such_tag(self, tag: str) -> bool:
+        """Tag Historian has no such tag any more, and makes none: no line goes by it.
+
+        Whether there was a mark for it. It is not wanted again before Tag
+        Historian has said so anew: a mark that waited for that would keep this
+        Home Assistant from asking.
+        """
+        self.tags -= {tag}
+        return self._forget(lambda other: other == tag)
+
+    def _forget(self, of: Callable[[str], bool]) -> bool:
+        """Let go of the marks for these tags that Tag Historian does not have yet, if there are any."""
+        forgotten = self._forwarder.forget_marks(of)
+        for mark in forgotten:
+            if self._marked.get(mark.entity_id) is mark:
+                del self._marked[mark.entity_id]
+        return bool(forgotten)
+
+    @callback
+    def succeed(self, old: str, new: str, taken: float | None) -> None:
+        """``old`` was replaced by ``new``, whose readings go on in its tag (:meth:`StateForwarder.succeed`).
+
+        ``taken`` is the time of the newest reading Tag Historian has taken of
+        ``new``, if it was sent before. The tag stands as it did, with the mark
+        of the one that is gone: it is for the other now to undo it.
+        """
+        self._lost.pop(old, None)
+        if (last := self._last.pop(old, None)) is not None:
+            self._last.setdefault(new, last)
+        mark = self._marked.pop(old, None)
+        if mark is not None and (taken is None or taken < mark.at):
+            self._marked[new] = replace(mark, entity_id=new)
+
+    # ------------------------------------------------------------------
+    # Who is to be marked, and who is back
+    # ------------------------------------------------------------------
+
+    def stands_lost(self, entity_id: str) -> bool:
+        """Whether its tag is a lost one, as far as Tag Historian knows - or will, by what is on its way."""
+        mark = self._marked.get(entity_id)
+        if mark is None:
+            return False
+        last = self._last.get(entity_id)
+        # One from after the mark may have been let go of, by a full buffer.
+        return (
+            last is None
+            or last.stamp <= mark.at
+            or not self._forwarder.holds(entity_id, mark.at)
+        )
+
+    @callback
+    def _on_look(self, _now: object) -> None:
+        self._unsub_timer = None
+        self.look()
+
+    @callback
+    def look(self) -> None:
+        """Mark those whose time is up, and look after those that are marked."""
+        if self._stopped or self._started is None:
+            return
+        now = dt_util.utcnow().timestamp()
+        # The clock may have been put back since: then it is from now on.
+        self._started = min(self._started, now)
+        waits = [LOOK_SECONDS] if self._marked else []
+        self.unknown = {}
+        for entity_id, since in list(self._lost.items()):
+            self._lost[entity_id] = min(since, now)
+            again_in = self._consider(entity_id, self._lost[entity_id], now)
+            if again_in is not None:
+                waits.append(again_in)
+        if self.unknown and not self._asking:
+            self._asking = True
+            self._forwarder.entry.async_create_background_task(
+                self.hass, self._async_ask(), "tag_historian_loss"
+            )
+        for entity_id, mark in list(self._marked.items()):
+            if entity_id not in self._lost and self.stands_lost(entity_id):
+                self._forwarder.send_present(entity_id, after=mark.at)
+        self._forwarder.try_marks()
+        self._look_in(min(waits, default=None))
+
+    def _consider(self, entity_id: str, since: float, now: float) -> float | None:
+        """Mark one that has been lost since then, if its time is up. When to look at it again, if at all."""
+        if self._forwarder.tag_of(entity_id) not in self.tags or self.stands_lost(entity_id):
+            return None
+        if self._last.get(entity_id, ...) is None:
+            return None
+        begins = max(since, self._started or 0.0)
+        if (left := begins + LOST_SECONDS - now) > 0:
+            return left
+        if entity_id in self._last:
+            self._mark(entity_id, begins)
+        elif is_meter(entity_id, self._attributes_of(entity_id)):
+            self._last[entity_id] = None
+            return None
+        else:
+            self.unknown[entity_id] = begins
+        return LOOK_SECONDS
+
+    def _look_in(self, seconds: float | None) -> None:
+        if self._unsub_timer is not None:
+            self._unsub_timer()
+            self._unsub_timer = None
+        if seconds is not None:
+            # A second later, so that those that were lost together are marked
+            # together.
+            self._unsub_timer = async_call_later(
+                self.hass,
+                seconds + 1,
+                HassJob(self._on_look, "tag_historian_loss", cancel_on_shutdown=True),
+            )
+
+    def _attributes_of(self, entity_id: str) -> Mapping[str, Any]:
+        """What it says of itself while it has no state - or said, when it is not there at all."""
+        if (state := self.hass.states.get(entity_id)) is not None:
+            return state.attributes
+        known = er.async_get(self.hass).async_get(entity_id)
+        return (known and known.capabilities) or {}
+
+    async def _async_ask(self) -> None:
+        """Ask Tag Historian what it has last of those nothing is known of here."""
+        try:
+            last = await self._forwarder.async_last_readings()
+        except Exception as err:  # it is asked again at the next look
+            LOGGER.debug("Tag Historian did not say what it has last of what is lost: %s", err)
+            return
+        finally:
+            self._asking = False
+        for entity_id in self.unknown:
+            self._last.setdefault(entity_id, last.get(self._forwarder.tag_of(entity_id)))
+        self.look()
+
+    @callback
+    def _mark(self, entity_id: str, begins: float) -> None:
+        # One held back by the interval is what it was last, and goes before.
+        self._forwarder.send_held_back(entity_id)
+        if (last := self._last[entity_id]) is None:
+            return
+        # Readings go to the second. So it is lost from the next whole one on:
+        # not before the last reading of it, nor in the same second.
+        at = max(math.ceil(begins), math.floor(last.stamp) + 1)
+        mark = self._marked[entity_id] = Mark(entity_id, at, last.value, last.unit)
+        self._forwarder.mark_lost(mark)

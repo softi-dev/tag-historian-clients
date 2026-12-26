@@ -107,7 +107,7 @@ async def line(hass: HomeAssistant, account: Account, chosen, freezer) -> MockCo
     made = await chosen(*LINE)
     await pass_time(hass, freezer, 3)
     assert len(account.readings) == 4
-    account.mark()
+    account.settle()
     account.signs.clear()
     return made
 
@@ -625,7 +625,7 @@ async def test_none_goes_before_what_is_being_read_back(
     await minutes(hass, freezer, 3)
     assert await hass.config_entries.async_unload(line.entry_id)
     await hass.async_block_till_done()
-    account.mark()
+    account.settle()
     missed(hass, recorder, freezer, BOTTLES, 5121)
     changed_at = second()
     missed(hass, recorder, freezer, BOTTLES, 5122)
@@ -699,7 +699,7 @@ async def test_whatever_happens_every_reading_goes_once_and_every_tag_was_as_it_
     async def note(at: datetime) -> AliveAnswer | None:
         # For now - or for the second before the first of what waits, all of it.
         until = at.timestamp() + (0 if at == dt_util.utcnow() else 0.999999)
-        said.append((until, len(server.stored)))
+        said.append((until, len(server.readings)))
         return await say(at)
 
     async def trouble(body: str) -> WriteResult | None:
