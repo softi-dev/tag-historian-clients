@@ -17,12 +17,13 @@ import asyncio
 import copy
 import os
 import random
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from types import SimpleNamespace
 
 import pytest
-from homeassistant.core import HomeAssistant, State
+from homeassistant.core import HomeAssistant, State, callback
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
@@ -225,6 +226,24 @@ async def test_the_diagnostic_sensors_say_which_and_how_many(
     assert state.attributes["signs_of_life"] >= 2
     assert state.attributes["sign_of_life_entity"] == RUNNING
     assert state.attributes["no_sign_of_life_because"] is None
+
+
+async def test_a_line_that_stands_for_a_weekend_does_not_fill_the_disk_here(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    """The count moves every minute, and every state written goes to Home Assistant's own recorder."""
+    await minutes(hass, freezer, 2)
+    account.mark()
+    written: Counter[str] = Counter()
+    hass.bus.async_listen(
+        "state_changed", callback(lambda event: written.update([event.data["entity_id"]]))
+    )
+    await minutes(hass, freezer, 30)
+    assert len(account.fresh) == 30
+    assert written["sensor.tag_historian_readings_queued"] == 0
+    assert written["sensor.tag_historian_readings_dropped"] == 0
+    state = hass.states.get("sensor.tag_historian_readings_sent")
+    assert "signs_of_life" in state.state_info["unrecorded_attributes"]
 
 
 @pytest.mark.parametrize("what", ["it is lost", "another changes"])

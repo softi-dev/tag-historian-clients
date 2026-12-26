@@ -12,14 +12,14 @@ Assistant is there, is heard, and still holds that state - and it has to be
 true. The rest of this file is about that.
 
 ONLY WHERE THERE IS A LINE. A line has to know within minutes. Everything else
-in Tag Historian goes by how long a Home Assistant usually rests, which it
-learns, and that is hours for a house with few entities. One of which a state
-is said again every minute never rests. Then, the first night one of its devices
-is unavailable and nothing is said again for it (below), half an hour would be
-enough, and its owner would be told that Home Assistant had stopped sending -
-several times before the morning. So Tag Historian is asked whether the account
-has a line, before the first time and again every now and then, and where there
-is none, a house at night is as quiet as it is.
+in Tag Historian goes by how long this Home Assistant usually rests, which it
+learns, and that is hours for a house with few entities. If something were said
+again every minute, it would learn that it never rests. Then, on the first night
+one of the devices is unavailable and nothing is said again (below), it would
+tell the owner after half an hour that Home Assistant has stopped sending, and
+do so several times before the morning. So Tag Historian is asked whether the
+account has a line, before the first time and again every now and then, and
+where there is none, a house at night is as quiet as it is.
 
 WHICH ENTITY. It is said of now, and nobody has looked just now. So it is one
 that stays as it is until something is done to it (:func:`rank`), and the best

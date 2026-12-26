@@ -52,6 +52,23 @@ class DeliverySensorDescription(SensorEntityDescription):
     """A sensor whose value is a local counter."""
 
     value_fn: Callable[[ForwarderStats], int]
+    # What it says beside what all of them say.
+    attributes_fn: Callable[[ForwarderStats], dict[str, Any]] = lambda _stats: {}
+
+
+def _signs_of_life(stats: ForwarderStats) -> dict[str, Any]:
+    """A state said again while a production line stands still (sign_of_life.py).
+
+    How many times since Home Assistant started, of which entity, and why none
+    goes when it would be time for one. No readings, so not in what was sent.
+    On one sensor only: the count moves every minute, and Home Assistant writes
+    a state down each time of every sensor that has it.
+    """
+    return {
+        "signs_of_life": stats.signs_of_life,
+        "sign_of_life_entity": stats.sign_of_life_entity or None,
+        "no_sign_of_life_because": stats.no_sign_of_life or None,
+    }
 
 
 QUOTA_SENSORS: tuple[QuotaSensorDescription, ...] = (
@@ -83,6 +100,7 @@ DELIVERY_SENSORS: tuple[DeliverySensorDescription, ...] = (
         entity_category=EntityCategory.DIAGNOSTIC,
         state_class=SensorStateClass.TOTAL_INCREASING,
         value_fn=lambda s: s.sent,
+        attributes_fn=_signs_of_life,
     ),
     DeliverySensorDescription(
         key="readings_queued",
@@ -169,6 +187,9 @@ class DeliverySensor(SensorEntity):
     # pushing an update per forwarded reading would put a state write on the
     # hot path of the thing being measured.
     _attr_should_poll = True
+    # Nobody looks back at it, and with it every minute of a line that stands
+    # would be a new set of attributes in Home Assistant's own recorder.
+    _unrecorded_attributes = frozenset({"signs_of_life"})
 
     def __init__(
         self,
@@ -217,14 +238,7 @@ class DeliverySensor(SensorEntity):
             "backfilled_from_recorder": stats.backfilled,
             "gaps_not_read_back": stats.gaps_not_read,
             "restored_after_restart": stats.restored,
-            # No readings: a state said again while nothing changes, so that
-            # Tag Historian knows this Home Assistant is there
-            # (sign_of_life.py). Of which entity, how many since Home Assistant
-            # started, and why none goes when it would be time for one.
-            "signs_of_life": stats.signs_of_life,
-            "sign_of_life_entity": stats.sign_of_life_entity or None,
-            "no_sign_of_life_because": stats.no_sign_of_life or None,
-        }
+        } | self.entity_description.attributes_fn(stats)
 
 
 class ImportSensor(SensorEntity):

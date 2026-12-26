@@ -513,8 +513,8 @@ that has lost its power or its network. So when nothing has gone out for a
 minute, the state one of your entities is in is sent once more, with the present
 time. It says that this Home Assistant is there and still holds that state. The
 value is the one Tag Historian has already, so no chart changes, and a machine
-that stands goes on standing. It begins within about a quarter of an hour after you
-have built your first line.
+that stands goes on standing. It begins within about a quarter of an hour after
+you have built your first line.
 
 - **Which entity.** One that stays as it is until something is done to it, the
   best there is of these: a helper, an automation or the sun; a light, a switch
@@ -550,8 +550,8 @@ have built your first line.
 It cannot see what Home Assistant does not know. If a gateway dies and Home
 Assistant goes on showing the last states, they are taken for true here as well.
 
-Three attributes on the **readings sent**, **queued** and **dropped** sensors
-tell what it does: `signs_of_life`, how many times since Home Assistant started;
+Three attributes on the **readings sent** sensor tell what it does:
+`signs_of_life`, how many times since Home Assistant started;
 `sign_of_life_entity`, which entity; and `no_sign_of_life_because`, why nothing
 is repeated although it is quiet. They are not counted among the readings sent.
 
