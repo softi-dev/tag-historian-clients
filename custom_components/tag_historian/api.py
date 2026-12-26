@@ -704,6 +704,25 @@ class TagHistorianClient:
                     index.setdefault(former, name)
         return index
 
+    async def async_get_alarm_tags(self) -> set[str]:
+        """The tags somebody has put an alarm on, by the names they have now.
+
+        ``GET /api/alerts/rules``. Not the rules that are switched off, and not
+        those Tag Historian has set up by itself ("Unusual"), which judge an
+        hour at a time and do not mind a value said again.
+        """
+        rules = await self._get_json("/api/alerts/rules")
+        if not isinstance(rules, list):
+            raise TagHistorianAnsweredError("/api/alerts/rules answered something that is no list")
+        return {
+            str(rule["tagName"])
+            for rule in rules
+            if isinstance(rule, dict)
+            and rule.get("tagName")
+            and rule.get("isEnabled") is not False
+            and rule.get("systemManaged") is not True
+        }
+
     async def async_get_newest_readings(self) -> dict[str, float | None]:
         """Per name, how new the newest reading Tag Historian has in it is, in epoch seconds.
 

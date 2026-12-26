@@ -61,6 +61,10 @@ PRODUCT = "sensor.product_number"
 def stood(hass: HomeAssistant, entity_id: str, value, since: timedelta, **attributes) -> float:
     """An entity that took this state so long ago, and has been in it since. When that was."""
     at = (dt_util.utcnow() - since).timestamp()
+    if entity_id == DOOR:
+        # So that it is not said again while nothing changes: that is another
+        # matter (sign_of_life.py), and a door never is.
+        attributes.setdefault("device_class", "door")
     hass.states.async_set(entity_id, str(value), attributes or None, timestamp=at)
     return at
 
@@ -72,6 +76,12 @@ class Account(Server):
         super().__init__()
         self.limit = room
         self.refusals = 0
+        # What the plan allows in a day, how much of it is used when it is not
+        # what is stored here, and the tags somebody has put an alarm on.
+        self.a_day = STUB_QUOTA.measurements_per_day_limit
+        self.today: int | None = None
+        self.alarms: set[str] = set()
+        self._marked = 0
 
     @staticmethod
     def name(line: str) -> str:
@@ -94,12 +104,21 @@ class Account(Server):
             for line in self.stored
         ]
 
+    def mark(self) -> None:
+        """What is stored by now is not what the test is about."""
+        self._marked = len(self.stored)
+
+    @property
+    def fresh(self) -> list[tuple[str, float, int]]:
+        """The readings that came since then."""
+        return self.readings[self._marked :]
+
     async def async_write(self, body: str) -> WriteResult:
         self.requests += 1
         if self.down:
             raise TagHistorianConnectionError("down")
-        if self.before is not None:
-            await self.before(body)
+        if self.before is not None and (answer := await self.before(body)) is not None:
+            return answer
         refused: list[str] = []
         dropped = 0
         for line in body.splitlines():
@@ -127,8 +146,14 @@ class Account(Server):
             STUB_QUOTA,
             tag_limit=self.limit,
             current_tag_count=len(self.tags),
-            measurements_today=len(self.stored),
+            measurements_per_day_limit=self.a_day,
+            measurements_today=len(self.stored) if self.today is None else self.today,
         )
+
+    async def async_get_alarm_tags(self) -> set[str]:
+        if self.down:
+            raise TagHistorianConnectionError("down")
+        return set(self.alarms)
 
 
 @pytest.fixture
@@ -143,6 +168,7 @@ async def chosen(hass: HomeAssistant, account: Account):
     client.async_write.side_effect = account.async_write
     client.async_get_quota.side_effect = account.async_get_quota
     client.async_get_newest_readings.side_effect = account.async_get_newest_readings
+    client.async_get_alarm_tags.side_effect = account.async_get_alarm_tags
     entries: list[MockConfigEntry] = []
 
     async def _choose(*entities: str, min_interval: int = 10) -> MockConfigEntry:

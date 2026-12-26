@@ -253,7 +253,9 @@ async def test_the_real_entry_listens_and_buffers_before_tag_historian_can_be_re
         await drain(hass, freezer)
 
         server.everything_once(10, 16)
-        assert server.values("back_door") == [1.0, 0.0]
+        # And that it is off is said again while nothing changes (sign_of_life.py).
+        assert server.values("back_door")[:2] == [1.0, 0.0]
+        assert set(server.values("back_door")[2:]) == {0.0}
         await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()
 

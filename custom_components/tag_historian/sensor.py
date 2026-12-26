@@ -217,6 +217,13 @@ class DeliverySensor(SensorEntity):
             "backfilled_from_recorder": stats.backfilled,
             "gaps_not_read_back": stats.gaps_not_read,
             "restored_after_restart": stats.restored,
+            # No readings: a state said again while nothing changes, so that
+            # Tag Historian knows this Home Assistant is there
+            # (sign_of_life.py). Of which entity, how many since Home Assistant
+            # started, and why none goes when it would be time for one.
+            "signs_of_life": stats.signs_of_life,
+            "sign_of_life_entity": stats.sign_of_life_entity or None,
+            "no_sign_of_life_because": stats.no_sign_of_life or None,
         }
 
 

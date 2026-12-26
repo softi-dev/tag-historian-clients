@@ -1,6 +1,6 @@
 """The Tag Historian integration.
 
-Five loops share one HTTP client:
+Six loops share one HTTP client:
 
     push    - async_track_state_change_event on exactly the selected entities,
               buffered, flushed to POST /api/v2/write; the buffer is saved
@@ -24,10 +24,14 @@ Five loops share one HTTP client:
               event platform and never waited for: the runs that finished of
               the account's loads and power machines, each fired once as an
               event on an entity of its own (see runs.py, event.py)
+    life    - once a minute while nothing goes out: the state one selected
+              entity is in, said again through the push, so that a house or a
+              production line that stands still is not taken for one that has
+              lost its network (see sign_of_life.py)
 
 and one listener, for the whole integration rather than any one entry: the
 entity registry, so an entity renamed in Home Assistant is followed rather than
-silently dropped (see renames.py). All three loops follow it: a renamed
+silently dropped (see renames.py). Whatever sends follows it: a renamed
 entity's readings - live, held, read back or imported - go into the tag its
 history is in.
 """
@@ -107,6 +111,7 @@ from .repairs import (
     async_raise_bring_years_issue,
 )
 from .replacements import async_forget_replacements, async_start_replacement_watch
+from .sign_of_life import SignOfLife
 from .words import async_load_words
 
 PLATFORMS: list[Platform] = [Platform.BINARY_SENSOR, Platform.EVENT, Platform.SENSOR]
@@ -416,6 +421,16 @@ async def _async_set_up_the_rest(
             forwarder.async_room()
 
     entry.async_on_unload(coordinator.async_add_listener(_room_for_tags))
+
+    # A state said again now and then while nothing changes, so that a house or
+    # a production line that stands still is not taken for one that has lost
+    # its network (sign_of_life.py). It has the forwarder send it, and waits
+    # for as long as that has anything of its own to do.
+    entry.async_on_unload(
+        SignOfLife(
+            hass, entry, client, forwarder, coordinator, selected, min_interval
+        ).async_start()
+    )
     # NOT entry.async_on_unload(forwarder.async_shutdown). See
     # async_unload_entry below: the on-unload callbacks run AFTER Home
     # Assistant has begun cancelling the entry's background tasks, and one of

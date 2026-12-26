@@ -21,6 +21,7 @@ from custom_components.tag_historian.api import (
     TagHistorianClient,
     TagHistorianConnectionError,
     TagHistorianImportRefused,
+    TagHistorianPermissionError,
     TagHistorianServerError,
     TagHistorianUnansweredError,
     TagHistorianUnavailableError,
@@ -605,6 +606,56 @@ async def test_former_names_exist_too_and_say_which_tag_they_belong_to(
     assert await client.async_get_tag_names() == {
         "sensor.energy", "sensor.energy_2", "sensor.meter", "sensor.b"
     }
+
+
+RULES_URL = "https://api.taghistorian.com/api/alerts/rules"
+
+
+async def test_the_tags_somebody_has_an_alarm_on(client, aioclient_mock) -> None:
+    """Whatever kind it is. Not one that is switched off, and not the ones Tag Historian made."""
+    aioclient_mock.get(
+        RULES_URL,
+        json=[
+            {"tagName": "sensor.a", "condition": "TagStale", "isEnabled": True},
+            {"tagName": "sensor.a", "condition": "GreaterThan", "isEnabled": True},
+            {"tagName": "sensor.b", "condition": "Unchanged", "systemManaged": False},
+            {"tagName": "sensor.off", "condition": "TagStale", "isEnabled": False},
+            {"tagName": "sensor.own", "condition": "Unusual", "systemManaged": True},
+            {"tagName": None, "condition": "Something new"},
+            "something new",
+        ],
+    )
+
+    assert await client.async_get_alarm_tags() == {"sensor.a", "sensor.b"}
+
+
+async def test_no_alarm_at_all_is_an_answer_too(client, aioclient_mock) -> None:
+    aioclient_mock.get(RULES_URL, json=[])
+
+    assert await client.async_get_alarm_tags() == set()
+
+
+@pytest.mark.parametrize(
+    ("answer", "error"),
+    [
+        ({"json": {"rules": []}}, TagHistorianAnsweredError),
+        ({"json": None}, TagHistorianAnsweredError),
+        ({"text": "<html>Sign in</html>"}, TagHistorianAnsweredError),
+        ({"status": 404}, TagHistorianAnsweredError),
+        ({"status": 401}, TagHistorianAuthError),
+        ({"status": 403}, TagHistorianPermissionError),
+        ({"status": 429}, TagHistorianBusyError),
+        ({"exc": TimeoutError()}, TagHistorianConnectionError),
+    ],
+    ids=["another shape", "nothing", "a page", "404", "401", "403", "429", "no answer"],
+)
+async def test_what_does_not_say_which_tags_have_an_alarm_does_not_say_that_none_has(
+    client, aioclient_mock, answer, error
+) -> None:
+    aioclient_mock.get(RULES_URL, **answer)
+
+    with pytest.raises(error):
+        await client.async_get_alarm_tags()
 
 
 def test_skipped_tag_parsing_fails_soft() -> None:
