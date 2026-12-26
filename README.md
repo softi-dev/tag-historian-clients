@@ -548,7 +548,13 @@ you have built your first line.
   that has gone quiet.
 
 It cannot see what Home Assistant does not know. If a gateway dies and Home
-Assistant goes on showing the last states, they are taken for true here as well.
+Assistant goes on showing the last states, they are taken for true here as well,
+and a machine that ran when it died seems to run on. Whether a lost device
+becomes `unavailable` is up to the integration it belongs to. An entity you have
+set up through MQTT keeps its last state when its device falls silent, unless you
+have given it an `availability_topic`, or `expire_after` if the device sends at
+regular intervals
+([the settings are described here](https://www.home-assistant.io/integrations/sensor.mqtt/)).
 
 Three attributes on the **readings sent** sensor tell what it does:
 `signs_of_life`, how many times since Home Assistant started;
