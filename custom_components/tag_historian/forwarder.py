@@ -1780,7 +1780,6 @@ class StateForwarder:
             self._enqueue(state, value)
         target = self._send_as.get(new, new)
         self._succeeded[old] = self._succeeded[_as_removed(old)] = target
-        self._marks = [mark for mark in self._marks if mark.entity_id != old]
         self.loss.succeed(old, sent or new, self._acked.get(sent or new))
         for held in (self._queue, self._backfill):
             for index, item in enumerate(held):
@@ -2778,9 +2777,9 @@ class StateForwarder:
             self._schedule_flush()
 
     @callback
-    def forget_marks(self, of: Callable[[str], bool]) -> list[Mark]:
-        """Let go of the marks for these tags that are still to be sent. Which they were."""
-        forgotten = [mark for mark in self._marks if of(self.tag_of(mark.entity_id))]
+    def forget_marks(self, these: Callable[[Mark], bool]) -> list[Mark]:
+        """Let go of these marks, of those that are still to be sent. Which they were."""
+        forgotten = [mark for mark in self._marks if these(mark)]
         self._marks = [mark for mark in self._marks if mark not in forgotten]
         return forgotten
 

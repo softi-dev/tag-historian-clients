@@ -829,7 +829,7 @@ async def test_what_a_tag_said_last_is_read_from_the_tag_list(client, aioclient_
             tag("sensor.nothing_yet", totalMeasurements=0),
         ],
         [
-            tag("sensor.lost", lastStatus="Bad"),
+            tag("sensor.lost", lastStatus="Bad", formerNames=["sensor.b"]),
             tag("sensor.lost_too", lastStatus="NotConnected"),
             tag("sensor.no_value", lastValue=None),
             tag("sensor.no_time", lastTimestamp=None),

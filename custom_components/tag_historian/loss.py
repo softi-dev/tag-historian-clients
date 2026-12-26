@@ -224,6 +224,11 @@ class LossWatch:
         self._started = hass.data.setdefault(_STARTED, dt_util.utcnow().timestamp())
         self.look()
 
+    def _started_by(self, now: float) -> None:
+        """It had started by now. If not, the clock has been put back since: then it is from now on."""
+        if self._started is not None:
+            self._started = min(self._started, now)
+
     @callback
     def async_stop(self) -> None:
         self._stopped = True
@@ -244,6 +249,7 @@ class LossWatch:
                 self._consider(entity_id, since, at.timestamp())
         elif entity_id not in self._lost:
             self._lost[entity_id] = at.timestamp()
+            self._started_by(at.timestamp())
             if self.tags and self._started is not None and self._unsub_timer is None:
                 # One that runs is due before this one's time is up. All of
                 # them may go at once, with the one thing they come through.
@@ -323,10 +329,11 @@ class LossWatch:
 
     def _forget(self, of: Callable[[str], bool]) -> bool:
         """Let go of the marks for these tags that Tag Historian does not have yet, if there are any."""
-        forgotten = self._forwarder.forget_marks(of)
+        forgotten = self._forwarder.forget_marks(
+            lambda mark: of(self._forwarder.tag_of(mark.entity_id))
+        )
         for mark in forgotten:
-            if self._marked.get(mark.entity_id) is mark:
-                del self._marked[mark.entity_id]
+            self._marked.pop(mark.entity_id, None)
         return bool(forgotten)
 
     @callback
@@ -335,13 +342,16 @@ class LossWatch:
 
         ``taken`` is the time of the newest reading Tag Historian has taken of
         ``new``, if it was sent before. The tag stands as it did, with the mark
-        of the one that is gone: it is for the other now to undo it.
+        of the one that is gone: it is for the other now to undo it. A mark that
+        Tag Historian does not have yet is let go of. The other may have been
+        there all the time, and is marked by itself if it was not.
         """
         self._lost.pop(old, None)
         if (last := self._last.pop(old, None)) is not None:
             self._last.setdefault(new, last)
         mark = self._marked.pop(old, None)
-        if mark is not None and (taken is None or taken < mark.at):
+        waited = self._forwarder.forget_marks(lambda mark: mark.entity_id == old)
+        if mark is not None and not waited and (taken is None or taken < mark.at):
             self._marked[new] = replace(mark, entity_id=new)
 
     # ------------------------------------------------------------------
@@ -372,8 +382,7 @@ class LossWatch:
         if self._stopped or self._started is None:
             return
         now = dt_util.utcnow().timestamp()
-        # The clock may have been put back since: then it is from now on.
-        self._started = min(self._started, now)
+        self._started_by(now)
         waits = [LOOK_SECONDS] if self._marked else []
         self.unknown = {}
         for entity_id, since in list(self._lost.items()):
