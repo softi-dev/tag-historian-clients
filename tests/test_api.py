@@ -16,13 +16,17 @@ from homeassistant.util import dt as dt_util
 from custom_components.tag_historian.api import (
     AliveAnswer,
     ImportOutcome,
+    LastReading,
     LineageOutcome,
+    LostReading,
+    TagHistorianAllowanceError,
     TagHistorianAnsweredError,
     TagHistorianAuthError,
     TagHistorianBusyError,
     TagHistorianClient,
     TagHistorianConnectionError,
     TagHistorianImportRefused,
+    TagHistorianNoTagError,
     TagHistorianPermissionError,
     TagHistorianServerError,
     TagHistorianUnansweredError,
@@ -686,6 +690,163 @@ async def test_what_does_not_answer_a_sign_of_life_is_an_error(
         await client.async_say_alive(dt_util.utcnow())
     assert type(raised.value) is error
     assert getattr(raised.value, "retry_after", 0) == retry_after
+
+
+READINGS_URL = "https://api.taghistorian.com/api/measurements/batch"
+LOST = [
+    LostReading("sensor.a", 1798300800, 21.5, "°C"),
+    LostReading("binary_sensor.b", 1798300801, 0.0),
+]
+
+
+def _took(*taken: bool) -> dict:
+    """The answer to a batch, as Tag Historian words it."""
+    return {
+        "totalCount": len(taken),
+        "successCount": sum(taken),
+        "failureCount": len(taken) - sum(taken),
+        "results": [{"tagName": "x", "success": ok} for ok in taken],
+    }
+
+
+@pytest.mark.parametrize(
+    ("answer", "ahead"),
+    [
+        (_took(True, True), set()),
+        (_took(True, False), {1}),
+        (_took(False, False), {0, 1}),
+        # One it says nothing understandable of is not refused.
+        ({"totalCount": 2, "results": [None, {}]}, set()),
+    ],
+)
+async def test_what_is_lost_is_a_reading_with_a_status(client, aioclient_mock, answer, ahead) -> None:
+    """The last value there was, the time it was lost, and that there is no contact."""
+    aioclient_mock.post(READINGS_URL, json=answer)
+
+    assert await client.async_mark_lost(LOST) == ahead
+
+    [(method, _url, body, headers)] = aioclient_mock.mock_calls
+    assert (method.lower(), body) == (
+        "post",
+        {
+            "measurements": [
+                {
+                    "tagName": "sensor.a",
+                    "value": 21.5,
+                    "timestamp": "2026-12-26T16:00:00Z",
+                    "statusCode": 2150694912,
+                    "units": "°C",
+                },
+                {
+                    "tagName": "binary_sensor.b",
+                    "value": 0.0,
+                    "timestamp": "2026-12-26T16:00:01Z",
+                    "statusCode": 2150694912,
+                },
+            ]
+        },
+    )
+    assert headers == {"Authorization": "Token not-a-real-key"}
+
+
+@pytest.mark.parametrize(
+    ("answer", "error"),
+    [
+        ({"json": {}}, TagHistorianAnsweredError),
+        ({"json": _took(True)}, TagHistorianAnsweredError),
+        ({"json": {"totalCount": 2}}, TagHistorianAnsweredError),
+        ({"json": ["results"]}, TagHistorianAnsweredError),
+        ({"text": "<html>Sign in</html>"}, TagHistorianAnsweredError),
+        ({"status": 204}, TagHistorianAnsweredError),
+        ({"status": 400, "json": {"error": "no"}}, TagHistorianAnsweredError),
+        ({"status": 403, "json": {"code": "account.email_not_verified"}}, TagHistorianAnsweredError),
+        ({"status": 404}, TagHistorianAnsweredError),
+        ({"status": 409}, TagHistorianAnsweredError),
+        ({"status": 500}, TagHistorianAnsweredError),
+        ({"status": 402}, TagHistorianAnsweredError),
+        ({"status": 402, "json": {"code": "quota.storage_exceeded"}}, TagHistorianAnsweredError),
+        ({"status": 402, "json": {"code": "quota.daily_exceeded"}}, TagHistorianAllowanceError),
+        ({"status": 402, "json": {"code": "quota.tags_exceeded"}}, TagHistorianNoTagError),
+        ({"status": 401}, TagHistorianAuthError),
+        ({"status": 429}, TagHistorianBusyError),
+        ({"status": 502}, TagHistorianBusyError),
+        ({"status": 503}, TagHistorianBusyError),
+        ({"status": 504}, TagHistorianBusyError),
+        ({"exc": TimeoutError()}, TagHistorianConnectionError),
+        ({"exc": aiohttp.ClientError("cut")}, TagHistorianConnectionError),
+    ],
+    ids=str,
+)
+async def test_what_is_lost_is_not_told_until_it_is_taken(
+    client, aioclient_mock, answer, error
+) -> None:
+    aioclient_mock.post(READINGS_URL, **answer)
+
+    with pytest.raises(error) as raised:
+        await client.async_mark_lost(LOST)
+    assert type(raised.value) is error
+    assert str(raised.value)
+
+
+async def test_what_tag_historian_says_of_what_it_did_not_take_is_kept(
+    client, aioclient_mock
+) -> None:
+    """How long to wait, which tag there is no room for, and the words of it."""
+    aioclient_mock.post(READINGS_URL, status=503, headers={"Retry-After": "35"})
+    with pytest.raises(TagHistorianBusyError) as busy:
+        await client.async_mark_lost(LOST)
+    assert busy.value.retry_after == 35
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.post(
+        READINGS_URL,
+        status=402,
+        json={"error": "No room.", "code": "quota.tags_exceeded", "tagName": "sensor.a"},
+    )
+    with pytest.raises(TagHistorianNoTagError) as full:
+        await client.async_mark_lost(LOST)
+    assert full.value.tag == "sensor.a"
+    assert str(full.value) == "/api/measurements/batch answered 402: No room."
+
+
+async def test_what_a_tag_said_last_is_read_from_the_tag_list(client, aioclient_mock) -> None:
+    """Under each name it has had. Not where that is no value: a tag that is lost already, say."""
+
+    def tag(name: str, **other) -> dict:
+        return {
+            "tagName": name,
+            "totalMeasurements": 9,
+            "lastTimestamp": "2026-12-26T16:00:00Z",
+            "lastValue": 21.5,
+            "lastStatus": "Good",
+            **other,
+        }
+
+    pages = [
+        [
+            tag("sensor.a", units="°C", formerNames=["sensor.was_a", "sensor.b"]),
+            tag("sensor.b", lastValue=0, units="", lastStatus="Uncertain"),
+            tag("sensor.nothing_yet", totalMeasurements=0),
+        ],
+        [
+            tag("sensor.lost", lastStatus="Bad"),
+            tag("sensor.lost_too", lastStatus="NotConnected"),
+            tag("sensor.no_value", lastValue=None),
+            tag("sensor.no_time", lastTimestamp=None),
+            tag("sensor.odd", lastValue=True),
+        ],
+    ]
+    for skip, tags in zip((0, 3), pages, strict=True):
+        aioclient_mock.get(
+            f"{TAGS_URL}?take=1000&skip={skip}", json={"totalCount": 8, "tags": tags}
+        )
+
+    at = datetime(2026, 12, 26, 16, tzinfo=UTC).timestamp()
+    assert await client.async_get_last_readings() == {
+        "sensor.a": LastReading(at, 21.5, "°C"),
+        "sensor.was_a": LastReading(at, 21.5, "°C"),
+        "sensor.b": LastReading(at, 0.0, None),
+    }
 
 
 def test_skipped_tag_parsing_fails_soft() -> None:

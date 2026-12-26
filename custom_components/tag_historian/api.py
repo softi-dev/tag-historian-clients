@@ -20,7 +20,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
-from typing import Any
+from typing import Any, NamedTuple
 
 import aiohttp
 from yarl import URL
@@ -70,6 +70,26 @@ class TagHistorianBusyError(TagHistorianConnectionError):
     def __init__(self, message: str = "", *, retry_after: int = 0) -> None:
         super().__init__(message)
         self.retry_after = retry_after
+
+
+class TagHistorianAllowanceError(TagHistorianConnectionError):
+    """A 402 for a day's reading allowance that is used up: it passes at midnight, UTC.
+
+    What line protocol is told with a 429 and a ``Retry-After``
+    (:data:`WriteOutcome.DAILY_QUOTA`), a request with JSON is told with this,
+    and without one.
+    """
+
+
+class TagHistorianNoTagError(TagHistorianAnsweredError):
+    """A 402 for a reading of a tag that is not there, and that the plan has no room for.
+
+    ``tag``: which one. What was sent with it was not taken either.
+    """
+
+    def __init__(self, message: str, *, tag: str) -> None:
+        super().__init__(message)
+        self.tag = tag
 
 
 class TagHistorianServerError(TagHistorianConnectionError):
@@ -466,6 +486,46 @@ class AliveAnswer:
     tell_if_lost: frozenset[str] | None
 
 
+# OPC UA's Bad_NoCommunication: what was measured is not known, because there is
+# no contact with what measures it. A device that is gone (loss.py).
+STATUS_NO_COMMUNICATION = 0x80310000
+
+# The ``code`` of a 402: the day's reading allowance is used up, or the plan has
+# no room for a tag that is not there.
+DAILY_ALLOWANCE_USED = "quota.daily_exceeded"
+NO_ROOM_FOR_TAG = "quota.tags_exceeded"
+
+
+class LastReading(NamedTuple):
+    """The newest reading there is of a tag."""
+
+    stamp: float
+    value: float
+    unit: str | None
+
+
+def _last_reading(tag: dict[str, Any]) -> LastReading | None:
+    """The newest reading of a tag in the tag list, unless that one says that there is no value."""
+    at, value = _parse_time(tag.get("lastTimestamp")), tag.get("lastValue")
+    if at is None or isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    if tag.get("lastStatus") in ("Bad", "NotConnected"):
+        return None
+    return LastReading(at.timestamp(), float(value), str(tag.get("units") or "") or None)
+
+
+@dataclass(frozen=True)
+class LostReading:
+    """The word that what is behind a tag is gone: a reading that has no value of its own."""
+
+    tag: str
+    # When it was lost, in epoch seconds.
+    at: int
+    # The last value the tag was sent, and the unit that one was in.
+    value: float
+    unit: str | None = None
+
+
 class TagHistorianClient:
     """Calls Tag Historian on behalf of one config entry."""
 
@@ -723,6 +783,23 @@ class TagHistorianClient:
                     index.setdefault(former, name)
         return index
 
+    async def _async_tags_by_name(self) -> dict[str, dict[str, Any]]:
+        """Every tag that has a reading, by its name and by each name it had before."""
+        by_name: dict[str, dict[str, Any]] = {}
+        taken = 0
+        while True:
+            payload = await self._get_json("/api/tags", take=1000, skip=taken)
+            tags = payload["tags"]
+            for tag in tags:
+                if not tag.get("tagName") or tag.get("totalMeasurements") == 0:
+                    continue
+                by_name[str(tag["tagName"])] = tag
+                for former in tag.get("formerNames") or []:
+                    by_name.setdefault(str(former), tag)
+            taken += len(tags)
+            if not tags or taken >= int(payload.get("totalCount", 0)):
+                return by_name
+
     async def async_get_newest_readings(self) -> dict[str, float | None]:
         """Per name, how new the newest reading Tag Historian has in it is, in epoch seconds.
 
@@ -733,22 +810,21 @@ class TagHistorianClient:
         readings are sent. A name that is not there has no reading; None is
         one that has some, with no time that can be read.
         """
-        newest: dict[str, float | None] = {}
-        taken = 0
-        while True:
-            payload = await self._get_json("/api/tags", take=1000, skip=taken)
-            tags = payload["tags"]
-            for tag in tags:
-                if not tag.get("tagName") or tag.get("totalMeasurements") == 0:
-                    continue
-                at = _parse_time(tag.get("lastTimestamp"))
-                stamp = None if at is None else at.timestamp()
-                newest[str(tag["tagName"])] = stamp
-                for former in tag.get("formerNames") or []:
-                    newest.setdefault(str(former), stamp)
-            taken += len(tags)
-            if not tags or taken >= int(payload.get("totalCount", 0)):
-                return newest
+        return {
+            name: None if (at := _parse_time(tag.get("lastTimestamp"))) is None else at.timestamp()
+            for name, tag in (await self._async_tags_by_name()).items()
+        }
+
+    async def async_get_last_readings(self) -> dict[str, LastReading]:
+        """Per name, the newest reading Tag Historian has in it, for each it can say that of.
+
+        Not for a tag it has as lost already (:meth:`async_mark_lost`).
+        """
+        return {
+            name: last
+            for name, tag in (await self._async_tags_by_name()).items()
+            if (last := _last_reading(tag)) is not None
+        }
 
     async def async_rename_tag(self, old: str, new: str) -> LineageResult:
         """Give the tag ``old`` the name ``new``, keeping all of its history.
@@ -905,6 +981,63 @@ class TagHistorianClient:
         except (TimeoutError, aiohttp.ClientError) as err:
             raise TagHistorianConnectionError(_no_answer(err, HTTP_TIMEOUT_SECONDS)) from err
         return _alive_answer(path, answer)
+
+    async def async_mark_lost(self, readings: list[LostReading]) -> set[int]:
+        """Say of these tags that what is behind them is gone (loss.py).
+
+        ``POST /api/measurements/batch``: readings like any other, except for
+        their status, which line protocol has no word for. All of them are
+        taken or none, but for the ones stamped ahead of the server's clock:
+        the indices of those are returned.
+
+        Whatever else is answered raises. The same reading sent twice is
+        harmless: it says the same of the same moment.
+        """
+        path = "/api/measurements/batch"
+        rows = [
+            {
+                "tagName": reading.tag,
+                "value": reading.value,
+                "timestamp": _utc_text(datetime.fromtimestamp(reading.at, UTC)),
+                "statusCode": STATUS_NO_COMMUNICATION,
+                # A tag in another unit has the value converted into its own.
+                **({"units": reading.unit} if reading.unit else {}),
+            }
+            for reading in readings
+        ]
+        try:
+            async with self._session.post(
+                self._base.join(URL(path)),
+                headers=self._headers(),
+                json={"measurements": rows},
+                timeout=aiohttp.ClientTimeout(total=HTTP_TIMEOUT_SECONDS),
+            ) as response:
+                if response.status == 401:
+                    raise TagHistorianAuthError(path)
+                if response.status in (429, 502, 503, 504):
+                    raise TagHistorianBusyError(
+                        f"{path} answered {response.status}",
+                        retry_after=_parse_retry_after(response),
+                    )
+                answer = await self._read_error_body(response)
+                why = str(answer.get("error") or answer.get("message") or "")
+                said = f"{path} answered {response.status}" + (f": {why}" if why else "")
+                if response.status == 402 and answer.get("code") == DAILY_ALLOWANCE_USED:
+                    raise TagHistorianAllowanceError(said)
+                if response.status == 402 and answer.get("code") == NO_ROOM_FOR_TAG:
+                    raise TagHistorianNoTagError(said, tag=str(answer.get("tagName") or ""))
+                if response.status != 200:
+                    raise TagHistorianAnsweredError(said)
+        except (TimeoutError, aiohttp.ClientError) as err:
+            raise TagHistorianConnectionError(_no_answer(err, HTTP_TIMEOUT_SECONDS)) from err
+        results = answer.get("results")
+        if answer.get("totalCount") != len(rows) or not isinstance(results, list):
+            raise TagHistorianAnsweredError(f"{path} did not say what became of {len(rows)} readings")
+        return {
+            index
+            for index, result in enumerate(results[: len(rows)])
+            if isinstance(result, dict) and result.get("success") is False
+        }
 
     async def async_get_import_allowance(self) -> ImportAllowance:
         """How much history this account may still import, and where the window starts."""
