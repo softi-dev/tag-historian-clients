@@ -19,6 +19,7 @@ import random
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
+from unittest.mock import patch
 
 import pytest
 from homeassistant.core import CoreState, HomeAssistant, callback
@@ -200,8 +201,9 @@ async def test_how_often_is_what_tag_historian_says_and_nothing_that_cannot_be_m
     account.every = every
     await minutes(hass, freezer, 1)  # it is told
     account.signs.clear()
-    for _ in range(12 * apart // 10):
-        await pass_time(hass, freezer, 10)
+    step = min(every, 10)
+    for _ in range(4 * apart // step):
+        await pass_time(hass, freezer, step)
         if len(account.signs) == 3:
             break
     came = [at for at, _ in account.signs]
@@ -656,8 +658,10 @@ async def test_an_entry_that_is_reloaded_says_it_at_once_and_one_that_is_gone_no
 
     assert await hass.config_entries.async_unload(line.entry_id)
     account.signs.clear()
-    await minutes(hass, freezer, 20)
+    with patch.object(SignOfLife, "_look") as looked:
+        await minutes(hass, freezer, 20)
     assert account.signs == []
+    looked.assert_not_called()
 
 
 async def test_a_tag_historian_that_cannot_be_reached_at_the_start_hears_it_when_it_can(

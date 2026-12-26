@@ -99,7 +99,6 @@ class SignOfLife:
         self._because = ""
         self._unsub_timer: CALLBACK_TYPE | None = None
         self._started = False
-        self._busy = False
         self._stopped = False
 
     @callback
@@ -150,7 +149,7 @@ class SignOfLife:
     @callback
     def _look(self, *, after_a_batch: bool = False) -> None:
         """Say it, if it is time for it and nothing is in its way."""
-        if self._stopped or self._busy or not self._started:
+        if self._stopped or not self._started:
             return
         now = self._now()
         if (left := self._due() - now) > 0:
@@ -165,7 +164,7 @@ class SignOfLife:
         else:
             # As it was before the first of those that wait, if any do.
             said_for = now if waiting is None else min(now, int(waiting) - 1)
-            self._busy = True
+            self._said_at = now
             self.entry.async_create_background_task(
                 self.hass,
                 self._async_say(datetime.fromtimestamp(said_for, UTC)),
@@ -206,7 +205,6 @@ class SignOfLife:
     # ------------------------------------------------------------------
 
     async def _async_say(self, at: datetime) -> None:
-        self._said_at = self._now()
         try:
             self._answered(await self._forwarder.async_say_alive(at))
         except Exception as err:  # whatever it is, nothing is lost and nobody is told
@@ -215,7 +213,6 @@ class SignOfLife:
             wait = min(getattr(err, "retry_after", 0), NOT_KNOWN_SECONDS)
             self._not_before = self._now() + wait
         finally:
-            self._busy = False
             self._look_in(max(0.0, self._due() - self._now()))
 
     @callback
