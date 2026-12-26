@@ -12,9 +12,13 @@ value, nothing is stored of it, and it costs nothing of the day's allowance.
 
 WHAT IT SAYS has to be true when it goes: that everything there was to send has
 been sent and answered for, and that every tag so still has the value it was
-last given. It is not said while a reading waits or is on its way, while a gap
-is read back or Tag Historian has yet to say what it has of what is in doubt,
-nor while it has asked to be left alone (:meth:`StateForwarder.waiting_since`,
+last given - or, where a line goes by it and its device is gone, that it has been
+marked as lost (loss.py). In the minutes before that is done it is said all the
+same: the mark has the time the device was lost.
+
+It is not said while a reading waits or is on its way, while a gap is read back
+or Tag Historian has yet to say what it has of what is in doubt, nor while it has
+asked to be left alone (:meth:`StateForwarder.waiting_since`,
 :attr:`StateForwarder.wire_free`). Nor before Home Assistant has started: until
 then nothing it is connected to is there.
 
@@ -152,7 +156,7 @@ class SignOfLife:
         if (left := self._due() - now) > 0:
             self._look_in(left)
             return
-        self._forwarder.loss.look()  # one that is lost is told of first
+        self._forwarder.loss.look()  # what is lost is marked first
         waiting = self._forwarder.waiting_since()
         if waiting is not None and not (after_a_batch and now - waiting <= FRESH_SECONDS):
             why = "readings are waiting to be sent"

@@ -27,7 +27,8 @@ Six loops share one HTTP client:
     life    - POST /api/sources/alive once a minute while nothing goes out,
               where the account has a production line: that this Home
               Assistant is there, so that a line that stands still is not
-              taken for one that has lost its network (see sign_of_life.py)
+              taken for one that has lost its network (see sign_of_life.py);
+              and the mark that a device such a line goes by is gone (loss.py)
 
 and one listener, for the whole integration rather than any one entry: the
 entity registry, so an entity renamed in Home Assistant is followed rather than

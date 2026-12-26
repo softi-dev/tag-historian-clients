@@ -387,11 +387,10 @@ review screen is the count you will be billed for.
 An entity you have just chosen, in the setup or later, sends the state it is in
 at once, with the time it took that state. So its series is there from the start,
 also for a setting that stays the same for days. After that it sends what
-changes. (When Home Assistant starts it takes every state anew, so each entity
-is sent once then as well, with that time.) Only if you have a production line in
-Tag Historian is
-[one of your entities repeated](#while-a-production-line-stands-still) while
-nothing changes.
+changes, and no reading while nothing changes,
+[a production line that stands still](#while-a-production-line-stands-still)
+included. (When Home Assistant starts it takes every state anew, so each entity
+is sent once then as well, with that time.)
 
 Only the entity's own state is sent as a reading, never its attributes. Two
 attributes go along to describe it: the friendly name, which becomes the
@@ -502,50 +501,40 @@ The history import does not: it keeps the minimum interval for every entity.
 ### While a production line stands still
 
 This is for you who have built a production line in Tag Historian. Without one,
-nothing is ever repeated: how long your home is quiet at night is something Tag
-Historian learns, and it waits for longer than that before it tells you that
-Home Assistant has stopped sending.
+nothing is sent while nothing changes: Tag Historian is only asked, every quarter
+of an hour, whether there is one.
 
-A line has to know sooner. Home Assistant reports a state when it changes, and
-what does not change is not sent, so a line that stands still would send nothing
-at all, and from Tag Historian's side that looks the same as a Home Assistant
-that has lost its power or its network. So when nothing has gone out for a
-minute, the state one of your entities is in is sent once more, with the present
-time. It says that this Home Assistant is there and still holds that state. The
-value is the one Tag Historian has already, so no chart changes, and a machine
-that stands goes on standing. It begins within about a quarter of an hour after
-you have built your first line.
+A line has to know within minutes whether its machines stand, or whether Home
+Assistant has lost its power or its network. Home Assistant reports a state when
+it changes, so while a whole line stands still there is nothing to send, and from
+Tag Historian's side the two look the same. So when nothing has been sent for a
+minute, Home Assistant tells Tag Historian that it is there, and that every
+entity is as it was last sent. That is no reading. Nothing is stored for it, no
+chart changes, and it takes nothing of your daily reading allowance. It begins
+within about a quarter of an hour after you have built your first line.
 
-- **Which entity.** One that stays as it is until something is done to it, the
-  best there is of these: a helper, an automation or the sun; a light, a switch
-  or a fan, or a binary sensor for whether something runs, has power or has a
-  problem; a sensor without a unit that is 0 or 1; a power, a current, a flow or
-  a speed that is exactly 0. Never a temperature, a level or anything else that
-  was measured some time ago and says little about now, never a meter or a
-  counter, and never a door, a window or a smoke detector: those run on a battery
-  that can die without a word. It stays with the same entity for as long as that
-  one will do. If you send none of these, nothing is repeated.
-- **Never for a device that is gone.** While any entity Tag Historian has
-  readings of from here is `unavailable`, `unknown` or removed, a silence is left
-  as it is. So is it when one that used to report the same state over and over
-  has stopped doing so. Tag Historian then no longer hears this Home Assistant,
-  and after some minutes a production line there says that it does not know,
-  which is true.
-- **Never before a reading.** Not while readings wait to be sent, not while Tag
-  Historian has asked for a pause, and not without a connection. One that did not
-  get through is not sent later either, so an outage stays visible as one.
-- **Never one you have an alarm on.** An alarm such as *No data for* is there to
-  tell you when the entity goes quiet, so an entity whose series has an alarm of
-  yours in Tag Historian is not used. Tag Historian is asked whether you have a
-  line and which those are, at most every quarter of an hour; if it cannot say,
-  nothing is repeated.
-- **What it costs.** A reading a minute at most, never more than a twentieth of
-  your plan's daily reading allowance, and none when less than a tenth of the
-  day's allowance is left. The "at most" on the review screen holds with it: it
-  waits for at least two minimum intervals. Where something always changes, none
-  is sent. An entity that has been repeated once is also heard every
-  twenty minutes while the others talk, or Tag Historian would take it for one
-  that has gone quiet.
+It is not said while readings wait to be sent, while Tag Historian has asked for
+a pause, or without a connection, and never afterwards for the time before. When
+Tag Historian has heard nothing for some minutes, the line says that it does not
+know, and for that time it stays so.
+
+**When a device is gone**, the line is told. An entity it goes by that has been
+`unavailable`, `unknown` or removed for five minutes is marked as lost: its
+series gets one more reading, with the last value, the time contact was lost and
+the status that says so. From that time on the line says that it does not know
+whether the machine runs. Without the mark, a machine that was running would seem
+to run for as long as its device is gone. The value in it counts for nothing: it
+sets off no alarm, and a chart leaves it out until you choose **Show Bad
+Quality**. When the entity is back its state is sent at once, also when that is
+the one from before.
+
+- A mark is one reading of your daily allowance, once each time a device is lost.
+- After Home Assistant has been restarted, the five minutes count from when it
+  has started, and the mark has that time.
+- A meter or a counter is not marked: what it has counted is as true while nobody
+  can read it.
+- An entity that no line goes by is not marked. Its series keeps the last value,
+  and an alarm such as *No data for* is what tells you.
 
 It cannot see what Home Assistant does not know. If a gateway dies and Home
 Assistant goes on showing the last states, they are taken for true here as well,
@@ -555,11 +544,13 @@ set up through MQTT keeps its last state when its device falls silent, unless yo
 have given it an `availability_topic`, or `expire_after` if the device sends at
 regular intervals
 ([the settings are described here](https://www.home-assistant.io/integrations/sensor.mqtt/)).
+And if the device's messages are not retained, the entity is `unknown` after a
+start of Home Assistant until the device sends again.
 
 Three attributes on the **readings sent** sensor tell what it does:
-`signs_of_life`, how many times since Home Assistant started;
-`sign_of_life_entity`, which entity; and `no_sign_of_life_because`, why nothing
-is repeated although it is quiet. They are not counted among the readings sent.
+`signs_of_life`, how many times a line has been told that Home Assistant is there,
+since it started; `no_sign_of_life_because`, why it is not told so although
+nothing is sent; and `told_as_lost`, the entities that are marked as lost.
 
 ## When you rename an entity
 
@@ -1029,10 +1020,11 @@ against your daily reading allowance like any other reading; a long gap can
 take more than a day's allowance, and then it waits for the allowance like any
 reading does.
 
-While the connection is away nothing is
-[repeated](#while-a-production-line-stands-still) either, and it is not made up
-for afterwards: a time in which nothing changed and nothing got through is a gap
-in Tag Historian, not a line that stood still.
+While the connection is away Home Assistant does not say
+[that it is there](#while-a-production-line-stands-still) either, and does not
+make up for it afterwards: a time in which nothing changed and nothing got
+through is a gap in Tag Historian, not a line that stood still. A device that was
+lost meanwhile is marked once the connection is back, with the time it was lost.
 
 What it reads back is what the recorder still has: Home Assistant purges
 states after 10 days by default, and an entity you have excluded from the
