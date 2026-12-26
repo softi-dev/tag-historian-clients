@@ -15,6 +15,7 @@ different fixes, and it can say which one happened.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -61,7 +62,14 @@ class TagHistorianAnsweredError(TagHistorianConnectionError):
 
 
 class TagHistorianBusyError(TagHistorianConnectionError):
-    """A question was answered with a 429, a 502 or a 504: something is there, and it passes."""
+    """A question was answered with a 429, a 502 or a 504: something is there, and it passes.
+
+    ``retry_after``: how long it asked to be left alone, where it said so.
+    """
+
+    def __init__(self, message: str = "", *, retry_after: int = 0) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 class TagHistorianServerError(TagHistorianConnectionError):
@@ -447,6 +455,17 @@ class FinishedRunsAnswer:
     etag: str | None
 
 
+@dataclass(frozen=True)
+class AliveAnswer:
+    """What ``POST /api/sources/alive`` answered (sign_of_life.py)."""
+
+    # How long nothing is to have been sent before it is said again.
+    every_seconds: float
+    # The tags it wants to be told of when the device behind them is gone, by
+    # the names it gives them. None where the account has no production line.
+    tell_if_lost: frozenset[str] | None
+
+
 class TagHistorianClient:
     """Calls Tag Historian on behalf of one config entry."""
 
@@ -704,33 +723,6 @@ class TagHistorianClient:
                     index.setdefault(former, name)
         return index
 
-    async def async_has_lines(self) -> bool:
-        """Whether the account has a production line (``GET /api/lines``)."""
-        payload = await self._get_json("/api/lines")
-        lines = payload.get("lines") if isinstance(payload, dict) else None
-        if not isinstance(lines, list):
-            raise TagHistorianAnsweredError("/api/lines answered something without a list of lines")
-        return bool(lines)
-
-    async def async_get_alarm_tags(self) -> set[str]:
-        """The tags somebody has put an alarm on, by the names they have now.
-
-        ``GET /api/alerts/rules``. Not the rules that are switched off, and not
-        those Tag Historian has set up by itself ("Unusual"), which judge an
-        hour at a time and do not mind a value said again.
-        """
-        rules = await self._get_json("/api/alerts/rules")
-        if not isinstance(rules, list):
-            raise TagHistorianAnsweredError("/api/alerts/rules answered something that is no list")
-        return {
-            str(rule["tagName"])
-            for rule in rules
-            if isinstance(rule, dict)
-            and rule.get("tagName")
-            and rule.get("isEnabled") is not False
-            and rule.get("systemManaged") is not True
-        }
-
     async def async_get_newest_readings(self) -> dict[str, float | None]:
         """Per name, how new the newest reading Tag Historian has in it is, in epoch seconds.
 
@@ -870,6 +862,49 @@ class TagHistorianClient:
         except (TimeoutError, aiohttp.ClientError) as err:
             LOGGER.debug("%s could not be reached (%s); the %s was not proposed", path, err, what)
             return None
+
+    async def async_say_alive(self, at: datetime) -> AliveAnswer | None:
+        """Say that this Home Assistant is there, with nothing to send (sign_of_life.py).
+
+        ``POST /api/sources/alive``, with the time ``at`` by the clock the
+        readings are stamped with. It is no reading, and costs nothing of the
+        day's allowance.
+
+        None from a Tag Historian that does not have the endpoint (a 404).
+        Everything else that is not the answer raises, for the caller to pass
+        over in silence; ``retry_after`` is on the error where Tag Historian
+        asked to be left alone for a while.
+        """
+        path = "/api/sources/alive"
+        try:
+            async with self._session.post(
+                self._base.join(URL(path)),
+                headers=self._headers(),
+                json={"at": _utc_text(at)},
+                timeout=aiohttp.ClientTimeout(total=HTTP_TIMEOUT_SECONDS),
+            ) as response:
+                if response.status == 404:
+                    return None
+                if response.status == 401:
+                    raise TagHistorianAuthError(path)
+                if response.status == 403:
+                    raise TagHistorianPermissionError(path)
+                if response.status in (429, 502, 503, 504):
+                    raise TagHistorianBusyError(
+                        f"{path} answered {response.status}",
+                        retry_after=_parse_retry_after(response),
+                    )
+                if response.status != 200:
+                    raise TagHistorianAnsweredError(f"{path} answered {response.status}")
+                try:
+                    answer = await response.json()
+                except (aiohttp.ContentTypeError, ValueError) as err:
+                    raise TagHistorianAnsweredError(
+                        f"{path} answered something that is not JSON"
+                    ) from err
+        except (TimeoutError, aiohttp.ClientError) as err:
+            raise TagHistorianConnectionError(_no_answer(err, HTTP_TIMEOUT_SECONDS)) from err
+        return _alive_answer(path, answer)
 
     async def async_get_import_allowance(self) -> ImportAllowance:
         """How much history this account may still import, and where the window starts."""
@@ -1275,6 +1310,27 @@ def _parse_time(value: Any) -> datetime | None:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=UTC)
     return parsed.astimezone(UTC)
+
+
+def _utc_text(at: datetime) -> str:
+    """An instant as the API writes its own: to the second, as readings are sent, and in UTC."""
+    return at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _alive_answer(path: str, answer: Any) -> AliveAnswer:
+    """The answer to a sign of life. One that says nothing usable is none."""
+    every = answer.get("everySeconds") if isinstance(answer, dict) else None
+    tags = answer.get("tellIfLost") if isinstance(answer, dict) else None
+    if (
+        isinstance(every, bool)
+        or not isinstance(every, int | float)
+        or not 0 < every < math.inf
+        or not (tags is None or isinstance(tags, list))
+    ):
+        raise TagHistorianAnsweredError(f"{path} answered something else than how often to say it")
+    return AliveAnswer(
+        every, None if tags is None else frozenset(tag for tag in tags if isinstance(tag, str))
+    )
 
 
 def _classify_import_refusal(status: int, body: dict[str, Any]) -> ImportOutcome:

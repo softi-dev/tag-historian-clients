@@ -74,10 +74,10 @@ number of a machine for days, a door that stays shut for as long as it does. Its
 present state is sent once, with its own time
 (:meth:`StateForwarder._take_present_states`).
 
-While nothing changes at all, one state is said again every minute, so that a
+While nothing changes at all, Home Assistant says that it is there, so that a
 production line that stands still is not taken for one that has lost its
 network. That is no reading, and none of what is above is about it: see
-sign_of_life.py, and :meth:`StateForwarder.async_say_again`, which gives it the
+sign_of_life.py, and :meth:`StateForwarder.async_say_alive`, which gives it the
 wire.
 
 Timing note: everything scheduled here goes through ``async_call_later``, and
@@ -112,6 +112,7 @@ from homeassistant.util import dt as dt_util
 
 from . import history
 from .api import (
+    AliveAnswer,
     TagHistorianAnsweredError,
     TagHistorianAuthError,
     TagHistorianClient,
@@ -430,11 +431,10 @@ class ForwarderStats:
     # Which entities produced the states above, so the diagnostic sensor can
     # name them. Bounded: this is a hint on an attribute, not a log.
     unstorable_entities: list[str] = field(default_factory=list)
-    # How many times a state was said again while nothing changed, of which
-    # entity last, and why it is not done when it would be time for it
+    # How many times an account with a production line was told that this Home
+    # Assistant is there, and why it is not when it would be time for it
     # (sign_of_life.py). Not part of ``sent``: they are no readings.
     signs_of_life: int = 0
-    sign_of_life_entity: str = ""
     no_sign_of_life: str = ""
     # Whether the saved counters have been added, once per Home Assistant run.
     loaded: bool = False
@@ -580,13 +580,8 @@ class StateForwarder:
         # When this forwarder started listening: where the gap of an entity
         # nothing has been acknowledged for begins.
         self._listening_since: float = dt_util.utcnow().timestamp()
-        # When Tag Historian last took something, and before it has: when this
-        # began to send. And what is told of every batch it takes, and the
-        # entities whose state has been said again, the one it is now first
-        # (sign_of_life.py). They are saved: they are kept up after a restart.
-        self.delivered_at: float = self._listening_since
+        # What is told of every batch Tag Historian takes (sign_of_life.py).
         self.on_delivery: Callable[[], None] | None = None
-        self.said_again: list[str] = []
         # The same for an entity nothing has been acknowledged for in an
         # earlier run either: when the first of them started listening.
         self._since: dict[str, float] = {}
@@ -781,11 +776,6 @@ class StateForwarder:
             renamed.get(str(entity_id), str(entity_id))
             for entity_id in (no_room if isinstance(no_room, list) else [])
         } & set(self._entity_ids)
-        said_again = saved.get("said_again")
-        for saved_id in said_again if isinstance(said_again, list) else []:
-            entity_id = renamed.get(str(saved_id), str(saved_id))
-            if entity_id in self._entity_ids and entity_id not in self.said_again:
-                self.said_again.append(entity_id)
         ahead = saved.get("ahead")
         for saved_id, spans in (ahead if isinstance(ahead, dict) else {}).items():
             entity_id = renamed.get(str(saved_id), str(saved_id))
@@ -988,7 +978,6 @@ class StateForwarder:
         if self._unsub_stop is None:
             self.async_listen()
         self._holding = False
-        self.delivered_at = dt_util.utcnow().timestamp()
 
         # What a previous run left behind goes out first. The read-back is
         # asked for first, so that no live reading can go before it.
@@ -1307,7 +1296,6 @@ class StateForwarder:
             },
             "ahead": {e: [list(span) for span in spans] for e, spans in self._ahead.items()},
             "no_room": sorted(self._no_room),
-            "said_again": list(self.said_again),
             "save_every": WATERMARK_SAVE_SECONDS,
             "daily_limit": self.daily_limit,
             "counters": {name: getattr(self.stats, name) for name in SAVED_COUNTERS},
@@ -2573,13 +2561,25 @@ class StateForwarder:
         return 1
 
     # ------------------------------------------------------------------
-    # A state said again while nothing changes (sign_of_life.py)
+    # That this Home Assistant is there, with nothing to send (sign_of_life.py)
     # ------------------------------------------------------------------
 
-    @property
-    def waiting(self) -> bool:
-        """Whether a reading is still to be sent, or on its way."""
-        return bool(self._queue or self._backfill or self._inflight or self._trailing)
+    def waiting_since(self, tags: Container[str] = ()) -> float | None:
+        """The time of the oldest reading that is still to be sent, or on its way. None for none.
+
+        One the minimum interval holds back is to be sent as well, but for as
+        long as the user has chosen, an hour if they like. It counts where its
+        tag is one of ``tags``, those a production line goes by: a machine that
+        has stopped, and will be said to have in a while, is not as it was last
+        said to be.
+        """
+        times = [item.timestamp for item in [*self._queue, *self._backfill, *(self._inflight or [])]]
+        times.extend(
+            state.last_updated.timestamp()
+            for entity_id, (state, _value) in self._trailing.items()
+            if tag_name_for_entity(self._target(entity_id)) in tags
+        )
+        return min(times, default=None)
 
     @property
     def wire_free(self) -> bool:
@@ -2590,7 +2590,7 @@ class StateForwarder:
         cannot be reached. Not while a gap is being read back, or is about to
         be, or what an earlier run left is still to go; and not before Tag
         Historian has said what it has, where that is in doubt. Live readings
-        may be waiting for their batch: see :attr:`waiting`.
+        may be waiting for their batch: see :meth:`waiting_since`.
         """
         if self._closed or self._sealed or self._stopping or self._holding:
             return False
@@ -2604,78 +2604,26 @@ class StateForwarder:
             or (self._backfill_wanted and history.recorder_ready(self.hass))
         )
 
-    def has_readings_of(self, entity_id: str) -> bool:
-        """Whether Tag Historian has any reading of a selected entity, as far as is known here."""
-        return self._name_of(entity_id) in self._acked and entity_id not in self._no_room
+    async def async_say_alive(self, at: datetime) -> AliveAnswer | None:
+        """Say that this Home Assistant is there, for the time ``at``.
 
-    def answered_at(self, entity_id: str) -> float | None:
-        """The time of the newest reading of an entity that Tag Historian has answered for."""
-        return self._acked.get(entity_id)
-
-    def tag_entity(self, entity_id: str) -> str:
-        """The entity whose tag the readings of this one go to: itself, unless it was renamed."""
-        return self._target(entity_id)
-
-    def stands(self, entity_id: str) -> tuple[State, float] | None:
-        """The state an entity is in and its value, if Tag Historian has it like that already.
-
-        None as long as anything of it is still to be sent, as well as for one
-        that is in no state, or in one that is not a number.
-        """
-        if entity_id not in self._acked or entity_id in self._no_room:
-            return None
-        if entity_id in self._trailing or any(
-            item.entity_id == entity_id for item in [*self._queue, *(self._inflight or [])]
-        ):
-            return None
-        state = self._present_state(entity_id)
-        value = None if state is None else state_to_value(state.state, state.domain)
-        if state is None or value is None:
-            return None
-        if state.last_updated.timestamp() > self._acked[entity_id]:
-            # Newer than what was answered for: it said the same once more, and
-            # that was not worth a reading (_hold_trailing).
-            sent_last = self._last_value.get(entity_id)
-            if sent_last is None or sent_last[1] != value:
-                return None
-        return state, value
-
-    async def async_say_again(self, state: State, value: float, stamp: datetime) -> WriteResult:
-        """Send the state an entity is in once more, for the time ``stamp``.
-
-        Nothing is kept of it here. It is not queued, not saved, and not sent
-        again when it does not get through; it moves no watermark and none of
+        Nothing is kept of it here: it is not queued, not saved, and not said
+        again when it does not get through. It moves no watermark and none of
         the counters of readings, and raises and clears no card. What to make
         of the answer, or of none, is the caller's. It only has the wire to
         itself meanwhile, as a batch has: none goes beside it, one that is due
         goes after it, and a stop waits for it.
-
-        Asked after a crash how new its newest reading of the tag is, Tag
-        Historian may answer with this one. That is as well: it goes only when
-        nothing of the entity is still to be sent (:meth:`stands`), for a
-        second that is over, so what has not been stored is newer.
         """
         self._cancel_timer()
         self._flushing = True
         self._flush_task = asyncio.current_task()
         try:
-            result = await self._client.async_write(
-                self._line(state.entity_id, state, value, stamp)
-            )
-            if result.outcome is WriteOutcome.OK:
-                self.delivered_at = dt_util.utcnow().timestamp()
-            return result
+            return await self._client.async_say_alive(at)
         finally:
             self._flushing = False
             if self._backfill_wanted:
                 self._request_backfill()
             self._schedule_flush()
-
-    @callback
-    def remember_said_again(self, entity_ids: list[str]) -> None:
-        """The entities whose state has been said again, for the next run as well."""
-        self.said_again = list(entity_ids)
-        self._save_within(LOSS_SAVE_SECONDS)
 
     # ------------------------------------------------------------------
     # The wire
@@ -2832,10 +2780,8 @@ class StateForwarder:
                 self._request_backfill()
             self.stats.queued = self._held()
             self._schedule_flush()
-            if self.stats.sent > sent:
-                self.delivered_at = dt_util.utcnow().timestamp()
-                if self.on_delivery is not None:
-                    self.on_delivery()
+            if self.stats.sent > sent and self.on_delivery is not None:
+                self.on_delivery()
         finally:
             # However this method leaves - return, raise, or the
             # CancelledError an unload or a stop delivers straight into the

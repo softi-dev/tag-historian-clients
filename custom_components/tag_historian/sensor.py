@@ -57,16 +57,15 @@ class DeliverySensorDescription(SensorEntityDescription):
 
 
 def _signs_of_life(stats: ForwarderStats) -> dict[str, Any]:
-    """A state said again while a production line stands still (sign_of_life.py).
+    """That Home Assistant is there while a production line stands still (sign_of_life.py).
 
-    How many times since Home Assistant started, of which entity, and why none
-    goes when it would be time for one. No readings, so not in what was sent.
-    On one sensor only: the count moves every minute, and Home Assistant writes
-    a state down each time of every sensor that has it.
+    How many times that was said since Home Assistant started, and why it is not
+    when it would be time for it. No readings, so not in what was sent. On one
+    sensor only: the count moves every minute, and Home Assistant writes a state
+    down each time of every sensor that has it.
     """
     return {
         "signs_of_life": stats.signs_of_life,
-        "sign_of_life_entity": stats.sign_of_life_entity or None,
         "no_sign_of_life_because": stats.no_sign_of_life or None,
     }
 

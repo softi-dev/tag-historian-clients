@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import gzip
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 import aiohttp
 import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.util import dt as dt_util
 
 from custom_components.tag_historian.api import (
+    AliveAnswer,
     ImportOutcome,
     LineageOutcome,
     TagHistorianAnsweredError,
@@ -608,70 +610,82 @@ async def test_former_names_exist_too_and_say_which_tag_they_belong_to(
     }
 
 
-LINES_URL = "https://api.taghistorian.com/api/lines"
-RULES_URL = "https://api.taghistorian.com/api/alerts/rules"
+ALIVE_URL = "https://api.taghistorian.com/api/sources/alive"
 
 
 @pytest.mark.parametrize(
-    ("lines", "expected"), [([], False), ([{"id": "1", "name": "Filling", "steps": []}], True)]
-)
-async def test_whether_there_is_a_production_line(
-    client, aioclient_mock, lines: list, expected: bool
-) -> None:
-    aioclient_mock.get(LINES_URL, json={"zone": "Europe/Stockholm", "lines": lines})
-
-    assert await client.async_has_lines() is expected
-
-
-async def test_the_tags_somebody_has_an_alarm_on(client, aioclient_mock) -> None:
-    """Whatever kind it is. Not one that is switched off, and not the ones Tag Historian made."""
-    aioclient_mock.get(
-        RULES_URL,
-        json=[
-            {"tagName": "sensor.a", "condition": "TagStale", "isEnabled": True},
-            {"tagName": "sensor.a", "condition": "GreaterThan", "isEnabled": True},
-            {"tagName": "sensor.b", "condition": "Unchanged", "systemManaged": False},
-            {"tagName": "sensor.off", "condition": "TagStale", "isEnabled": False},
-            {"tagName": "sensor.own", "condition": "Unusual", "systemManaged": True},
-            {"tagName": None, "condition": "Something new"},
-            "something new",
-        ],
-    )
-
-    assert await client.async_get_alarm_tags() == {"sensor.a", "sensor.b"}
-
-
-async def test_no_alarm_at_all_is_an_answer_too(client, aioclient_mock) -> None:
-    aioclient_mock.get(RULES_URL, json=[])
-
-    assert await client.async_get_alarm_tags() == set()
-
-
-@pytest.mark.parametrize(
-    ("answer", "error"),
+    ("answer", "expected"),
     [
-        ({"json": {"rules": []}}, TagHistorianAnsweredError),
-        ({"json": None}, TagHistorianAnsweredError),
-        ({"text": "<html>Sign in</html>"}, TagHistorianAnsweredError),
-        ({"status": 404}, TagHistorianAnsweredError),
-        ({"status": 401}, TagHistorianAuthError),
-        ({"status": 403}, TagHistorianPermissionError),
-        ({"status": 429}, TagHistorianBusyError),
-        ({"exc": TimeoutError()}, TagHistorianConnectionError),
+        (
+            {"everySeconds": 60, "tellIfLost": ["sensor.a", "sensor.b"]},
+            AliveAnswer(60, frozenset({"sensor.a", "sensor.b"})),
+        ),
+        # A line that goes by no signal yet is a line all the same.
+        ({"everySeconds": 60, "tellIfLost": []}, AliveAnswer(60, frozenset())),
+        ({"everySeconds": 900}, AliveAnswer(900, None)),
+        ({"everySeconds": 900, "tellIfLost": None}, AliveAnswer(900, None)),
+        # What a later Tag Historian may say besides is nothing to this one.
+        (
+            {"everySeconds": 45.5, "tellIfLost": ["sensor.a", 7, None, {"tag": "x"}], "more": 1},
+            AliveAnswer(45.5, frozenset({"sensor.a"})),
+        ),
     ],
-    ids=["another shape", "nothing", "a page", "404", "401", "403", "429", "no answer"],
 )
-async def test_what_does_not_say_which_tags_have_an_alarm_does_not_say_that_none_has(
-    client, aioclient_mock, answer, error
+async def test_that_home_assistant_is_there_is_said_with_its_own_clock(
+    client, aioclient_mock, answer, expected
 ) -> None:
-    """Nor whether there is a line."""
-    aioclient_mock.get(RULES_URL, **answer)
-    aioclient_mock.get(LINES_URL, **answer)
+    aioclient_mock.post(ALIVE_URL, json=answer)
+    at = datetime(2026, 12, 26, 17, 0, 0, 999999, tzinfo=timezone(timedelta(hours=1)))
 
-    with pytest.raises(error):
-        await client.async_get_alarm_tags()
-    with pytest.raises(error):
-        await client.async_has_lines()
+    assert await client.async_say_alive(at) == expected
+
+    [(method, _url, body, headers)] = aioclient_mock.mock_calls
+    assert (method.lower(), body) == ("post", {"at": "2026-12-26T16:00:00Z"})
+    assert headers == {"Authorization": "Token not-a-real-key"}
+
+
+async def test_a_tag_historian_that_does_not_know_of_it_says_so(client, aioclient_mock) -> None:
+    aioclient_mock.post(ALIVE_URL, status=404)
+
+    assert await client.async_say_alive(dt_util.utcnow()) is None
+
+
+@pytest.mark.parametrize(
+    ("answer", "error", "retry_after"),
+    [
+        ({"json": {}}, TagHistorianAnsweredError, 0),
+        ({"json": {"everySeconds": "60"}}, TagHistorianAnsweredError, 0),
+        ({"json": {"everySeconds": True}}, TagHistorianAnsweredError, 0),
+        ({"json": {"everySeconds": 0}}, TagHistorianAnsweredError, 0),
+        ({"json": {"everySeconds": -60}}, TagHistorianAnsweredError, 0),
+        ({"text": '{"everySeconds": NaN}'}, TagHistorianAnsweredError, 0),
+        ({"text": '{"everySeconds": Infinity}'}, TagHistorianAnsweredError, 0),
+        ({"json": {"everySeconds": 60, "tellIfLost": "a"}}, TagHistorianAnsweredError, 0),
+        ({"json": ["everySeconds"]}, TagHistorianAnsweredError, 0),
+        ({"json": None}, TagHistorianAnsweredError, 0),
+        ({"text": "<html>Sign in</html>"}, TagHistorianAnsweredError, 0),
+        ({"status": 204}, TagHistorianAnsweredError, 0),
+        ({"status": 400}, TagHistorianAnsweredError, 0),
+        ({"status": 500}, TagHistorianAnsweredError, 0),
+        ({"status": 401}, TagHistorianAuthError, 0),
+        ({"status": 403}, TagHistorianPermissionError, 0),
+        ({"status": 429, "headers": {"Retry-After": "300"}}, TagHistorianBusyError, 300),
+        ({"status": 503, "headers": {"Retry-After": "35"}}, TagHistorianBusyError, 35),
+        ({"status": 502}, TagHistorianBusyError, 0),
+        ({"exc": TimeoutError()}, TagHistorianConnectionError, 0),
+    ],
+    ids=str,
+)
+async def test_what_does_not_answer_a_sign_of_life_is_an_error(
+    client, aioclient_mock, answer, error, retry_after
+) -> None:
+    """Which is met in silence (tests/test_sign_of_life.py): what was known stays as it was."""
+    aioclient_mock.post(ALIVE_URL, **answer)
+
+    with pytest.raises(error) as raised:
+        await client.async_say_alive(dt_util.utcnow())
+    assert type(raised.value) is error
+    assert getattr(raised.value, "retry_after", 0) == retry_after
 
 
 def test_skipped_tag_parsing_fails_soft() -> None:
