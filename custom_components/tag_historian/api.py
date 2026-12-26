@@ -961,17 +961,15 @@ class TagHistorianClient:
             ) as response:
                 if response.status == 404:
                     return None
+                said = f"{path} answered {response.status}"
                 if response.status == 401:
-                    raise TagHistorianAuthError(path)
+                    raise TagHistorianAuthError(said)
                 if response.status == 403:
-                    raise TagHistorianPermissionError(path)
+                    raise TagHistorianPermissionError(said)
                 if response.status in (429, 502, 503, 504):
-                    raise TagHistorianBusyError(
-                        f"{path} answered {response.status}",
-                        retry_after=_parse_retry_after(response),
-                    )
+                    raise TagHistorianBusyError(said, retry_after=_parse_retry_after(response))
                 if response.status != 200:
-                    raise TagHistorianAnsweredError(f"{path} answered {response.status}")
+                    raise TagHistorianAnsweredError(said)
                 try:
                     answer = await response.json()
                 except (aiohttp.ContentTypeError, ValueError) as err:

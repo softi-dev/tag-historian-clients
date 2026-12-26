@@ -683,13 +683,18 @@ async def test_a_tag_historian_that_does_not_know_of_it_says_so(client, aioclien
 async def test_what_does_not_answer_a_sign_of_life_is_an_error(
     client, aioclient_mock, answer, error, retry_after
 ) -> None:
-    """Which is met in silence (tests/test_sign_of_life.py): what was known stays as it was."""
+    """Which is met in silence (tests/test_sign_of_life.py): what was known stays as it was.
+
+    What it was is on a sensor, for somebody who looks for the reason.
+    """
     aioclient_mock.post(ALIVE_URL, **answer)
 
     with pytest.raises(error) as raised:
         await client.async_say_alive(dt_util.utcnow())
     assert type(raised.value) is error
     assert getattr(raised.value, "retry_after", 0) == retry_after
+    said = "no answer" if "exc" in answer else f"answered {answer.get('status', '')}"
+    assert said in str(raised.value)
 
 
 READINGS_URL = "https://api.taghistorian.com/api/measurements/batch"
