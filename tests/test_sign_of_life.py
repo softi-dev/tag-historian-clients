@@ -533,6 +533,41 @@ async def on_its_way(hass: HomeAssistant, account: Account, line: MockConfigEntr
     gate.set()
 
 
+async def test_none_is_said_beside_one_that_takes_its_time(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    """It is to be said every ten seconds, and the answer takes half a minute."""
+    account.every = 10
+    await minutes(hass, freezer, 1)
+    under_way = most = 0
+    answered = asyncio.Event()
+
+    async def slow() -> None:
+        nonlocal under_way, most
+        under_way += 1
+        most = max(most, under_way)
+        await answered.wait()
+        under_way -= 1
+
+    async def goes_by(seconds: int) -> None:
+        freezer.tick(timedelta(seconds=seconds))
+        async_fire_time_changed(hass, dt_util.utcnow())
+        await spin(50)
+
+    account.before_a_sign = slow
+    for number in range(200):  # said right after a batch, in a house that talks
+        await change(hass, (HALL, BOTTLES)[number % 2], 5120 + number)
+        await goes_by(5)
+        if under_way:
+            break
+    for _ in range(6):
+        await goes_by(5)
+    assert (under_way, most) == (1, 1)
+    answered.set()
+    await spin(50)
+    assert under_way == 0
+
+
 async def test_a_change_while_it_is_on_its_way_goes_right_after_it(
     hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer, on_its_way
 ) -> None:

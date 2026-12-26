@@ -568,7 +568,7 @@ async def test_back_in_a_batch_that_was_let_go_of_it_is_said_again(
         return WriteResult(WriteOutcome.REJECTED) if "=filler_running" in body else None
 
     gone = await lose(hass, RUNNING)
-    await talk(hass, freezer, 320)
+    await talk(hass, freezer, 500)
     account.before = refuse
     await change(hass, RUNNING, "off")
     back = second()
@@ -1405,8 +1405,8 @@ async def test_one_that_is_never_taken_is_tried_less_and_less_and_holds_up_no_re
     await change(hass, HALL, 30)
     back = second()
     await wait(hass, freezer, 3)
-    assert account.story(RUNNING)[-1] == (0.0, back)
-    assert account.requests == requests + 1
+    assert account.fresh[-2:] == [(RUNNING, 0.0, back), (HALL, 30.0, back)]
+    assert account.requests == requests + 1, "what is behind it does not wait either"
     count = len(tried)
     await minutes(hass, freezer, 30)
     assert (len(tried), account.marks) == (count, [])
@@ -1777,10 +1777,12 @@ async def test_with_the_clock_put_back_a_mark_does_not_outlast_the_device(
     account.down = True
     await lose(hass, RUNNING)
     await wait(hass, freezer, 400)
-    await put_back(hass, freezer, timedelta(hours=1))
     if restarted:
         await off(hass, line)
+        freezer.move_to(dt_util.utcnow() - timedelta(hours=1))
         await on(hass, line, freezer)
+    else:
+        await put_back(hass, freezer, timedelta(hours=1))
     await wait(hass, freezer, 130)
     await change(hass, RUNNING, "off")
     back = second()
