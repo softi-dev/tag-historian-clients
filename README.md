@@ -384,6 +384,12 @@ asterisks. The integration sends at most a single numeric reading per state
 change and never a second series for the same entity, so the count on the
 review screen is the count you will be billed for.
 
+An entity you have just chosen, in the setup or later, sends the state it is in
+at once, with the time it took that state. So its series is there from the start,
+also for a setting that stays the same for days, and it is sent once: a restart
+sends no second copy. After that it sends what changes, and
+[one of your entities is repeated](#while-nothing-changes) while nothing does.
+
 Only the entity's own state is sent as a reading, never its attributes. Two
 attributes go along to describe it: the friendly name, which becomes the
 series' description, and the unit of measurement, which becomes its unit -
@@ -489,6 +495,55 @@ done with your plan's allowance as it was last read, so power sensors are not
 thinned out to the minimum interval until it answers; from then on the answer is
 what counts. Before any plan has been read, they keep the minimum interval.
 The history import does not: it keeps the minimum interval for every entity.
+
+### While nothing changes
+
+Home Assistant reports a state when it changes, and what does not change is not
+sent. A production line that stands still, or a house at night, would then send
+nothing at all, and from Tag Historian's side that looks the same as a Home
+Assistant that has lost its power or its network. So when nothing has gone out
+for a minute, the state one of your entities is in is sent once more, with the
+present time. It says that this Home Assistant is there and still holds that
+state. The value is the one Tag Historian has already, so no chart changes, and a
+machine that stands goes on standing.
+
+- **Which entity.** One that stays as it is until something is done to it, the
+  best there is of these: a helper, an automation or the sun; a light, a switch
+  or a fan, or a binary sensor for whether something runs, has power or has a
+  problem; a sensor without a unit that is 0 or 1; a power, a current, a flow or
+  a speed that is exactly 0. Never a temperature, a level or anything else that
+  was measured some time ago and says little about now, never a meter or a
+  counter, and never a door, a window or a smoke detector: those run on a battery
+  that can die without a word. It stays with the same entity for as long as that
+  one will do. If you send none of these, nothing is repeated.
+- **Never for a device that is gone.** While any entity Tag Historian has
+  readings of from here is `unavailable`, `unknown` or removed, a silence is left
+  as it is. So is it when one that used to report the same state over and over
+  has stopped doing so. Tag Historian then no longer hears this Home Assistant,
+  and after some minutes a production line there says that it does not know,
+  which is true.
+- **Never before a reading.** Not while readings wait to be sent, not while Tag
+  Historian has asked for a pause, and not without a connection. One that did not
+  get through is not sent later either, so an outage stays visible as one.
+- **Never one you have an alarm on.** An alarm such as *No data for* is there to
+  tell you when the entity goes quiet, so an entity whose series has an alarm of
+  yours in Tag Historian is not used. Tag Historian is asked which they are, at
+  most every quarter of an hour; if it cannot say, nothing is repeated.
+- **What it costs.** A reading a minute at most, never more than a twentieth of
+  your plan's daily reading allowance, and none when less than a tenth of the
+  day's allowance is left. The "at most" on the review screen holds with it: it
+  waits for at least two minimum intervals. A house in which something always
+  changes sends none. An entity that has been repeated once is also heard every
+  twenty minutes while the others talk, or Tag Historian would take it for one
+  that has gone quiet.
+
+It cannot see what Home Assistant does not know. If a gateway dies and Home
+Assistant goes on showing the last states, they are taken for true here as well.
+
+Three attributes on the **readings sent**, **queued** and **dropped** sensors
+tell what it does: `signs_of_life`, how many times since Home Assistant started;
+`sign_of_life_entity`, which entity; and `no_sign_of_life_because`, why nothing
+is repeated although it is quiet. They are not counted among the readings sent.
 
 ## When you rename an entity
 
@@ -881,7 +936,7 @@ Everything below that needs your attention shows up in **Settings → Repairs**.
 | What happened | What the integration does |
 |---|---|
 | Your API key was revoked | Asks for a new one through Home Assistant's normal re-authentication card, and stops retrying the dead key meanwhile |
-| Some readings exceed your plan's series count | Names the series, counts the readings that were lost, keeps sending everything else, and offers to reopen the picker so you can deselect |
+| Some readings exceed your plan's series count | Names the series, counts the readings that were lost, keeps sending everything else, and offers to reopen the picker so you can deselect. Once your plan has room, each of them sends the state it is in, without waiting for it to change |
 | Today's reading allowance is spent | Holds the newest readings — through a restart too — and waits exactly as long as the API asks; it does not hammer a closed door. What no longer fits in the buffer meanwhile is over the allowance: counted, not sent later |
 | Tag Historian is busy, cannot check your key just now, or cannot be reached | Holds the readings and tries again. When Tag Historian answered (busy, or unable to take them just now: `429` or `503`), it waits as long as the API asks (half a minute when the answer names no wait, as a gateway's `503` may not), and raises a card only if that goes on for half an hour; that card never mentions your plan, because this is not about your plan. When nothing answers at all (your network or the host is down), or a gateway in front of Tag Historian answers `502` or `504` in its place, there is no wait to honour: it tries again half a minute after each failed attempt and raises no card (but for a start at which nothing answers for half an hour); the `last_error` attribute on the **readings dropped** sensor says why. A key Tag Historian could not check (it answers `503` with reason `sign_in_unavailable`) is not a key it refused (`401`), and the integration never asks you for a new one for it |
 | Tag Historian answers with an error of its own (`500`, or anything else that says nothing about the readings) | Holds the readings and tries again half a minute later, in smaller and smaller batches - asking first whether the batch was stored after all. A single reading that gets an error every time while another is taken is let go of and counted as `dropped_over_quota`; so is, after an hour of it, one that others wait behind and there is none to try beside. While nothing but errors comes back, whatever is sent, it goes on trying, and lets go of a batch, counted, only after a day of that. A card is raised when it has gone on for half an hour |
@@ -957,6 +1012,10 @@ arriving late, so it counts
 against your daily reading allowance like any other reading; a long gap can
 take more than a day's allowance, and then it waits for the allowance like any
 reading does.
+
+While the connection is away nothing is [repeated](#while-nothing-changes)
+either, and it is not made up for afterwards: a time in which nothing changed
+and nothing got through is a gap in Tag Historian, not a house that stood still.
 
 What it reads back is what the recorder still has: Home Assistant purges
 states after 10 days by default, and an entity you have excluded from the
