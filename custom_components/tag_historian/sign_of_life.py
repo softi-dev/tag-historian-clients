@@ -52,9 +52,11 @@ doing so is taken to be lost (:class:`Reports`).
 WHAT IT IS NOT: a reading that was made then. It is not queued, not saved, and
 not sent later when it did not get through, so a Home Assistant without a
 network is silent, as it should be. It moves no watermark and none of the
-counters of readings, and raises and clears no card. It never goes while a
-reading waits, beside a batch, before Tag Historian has said what it already
-has, or while it has asked to be left alone (:attr:`StateForwarder.wire_free`).
+counters of readings, and raises and clears no card. It never goes before a
+reading of the same entity that waits (:meth:`StateForwarder.stands`), and in a
+silence not while any waits. Nor beside a batch, before Tag Historian has said
+what it already has, or while it has asked to be left alone
+(:attr:`StateForwarder.wire_free`).
 
 WHAT IT COSTS. Tag Historian counts it like any reading. One a minute at most,
 and at most ALLOWANCE_SHARE of what the account may send in a day, as read from
