@@ -203,18 +203,20 @@ async def test_a_reading_of_the_old_entity_still_held_is_in_the_one_history_once
     await watch(hass, entry).async_scan()
     await report(hass, freezer, old, 101)
     await wait(hass, freezer, 2)
-    assert server.values(OLD_TAG) == [101.0]
+    assert server.values(OLD_TAG) == [100.0, 101.0]
 
     server.spent = True
     await report(hass, freezer, old, 102)
     await wait(hass, freezer, 2)
-    assert server.values(OLD_TAG) == [101.0], "held, not taken"
+    assert server.values(OLD_TAG) == [100.0, 101.0], "held, not taken"
 
     remove(hass, old)
     await wait(hass, freezer, 3600)
     new = register(hass, "new_meter", value="3")
     await answer_yes(hass, entry, old, new)
-    assert entry.runtime_data.forwarder.stats.queued == 1, "still held by the reloaded entry"
+    assert entry.runtime_data.forwarder.stats.queued == 2, (
+        "still held by the reloaded entry, with what the new one stands at"
+    )
 
     server.spent = False
     await wait(hass, freezer, 3601)
@@ -222,7 +224,9 @@ async def test_a_reading_of_the_old_entity_still_held_is_in_the_one_history_once
     await wait(hass, freezer, 2)
 
     assert server.tags == {NEW_TAG}
-    assert server.values(NEW_TAG) == [101.0, 102.0, 4.0], "every reading once, in the one history"
+    assert server.values(NEW_TAG) == [100.0, 101.0, 102.0, 3.0, 4.0], (
+        "every reading once, in the one history"
+    )
     assert server.sent_under(102.0) == [NEW_TAG], "under the name the history has now"
     nothing_dropped(hass, entry)
 
@@ -254,7 +258,7 @@ async def test_a_held_reading_of_an_old_entity_with_no_tag_does_not_start_one(
     await wait(hass, freezer, 2)
 
     assert server.tags == {NEW_TAG}, "no tag for the entity that is gone"
-    assert server.values(NEW_TAG) == [102.0, 4.0]
+    assert server.values(NEW_TAG) == [100.0, 102.0, 3.0, 4.0]
     nothing_dropped(hass, entry)
 
 
@@ -277,7 +281,7 @@ async def test_a_held_reading_goes_into_the_tag_the_two_were_merged_into(
     await hass.async_block_till_done(wait_background_tasks=True)
     await report(hass, freezer, new, 4)
     await wait(hass, freezer, 2)
-    assert server.values(NEW_TAG) == [4.0]
+    assert server.values(NEW_TAG) == [3.0, 4.0]
 
     server.spent = True
     await report(hass, freezer, new, 5)
@@ -290,7 +294,7 @@ async def test_a_held_reading_goes_into_the_tag_the_two_were_merged_into(
     await wait(hass, freezer, 2)
 
     assert server.tags == {NEW_TAG}
-    assert sorted(server.values(NEW_TAG)) == [4.0, 5.0, 6.0, 101.0]
+    assert sorted(server.values(NEW_TAG)) == [3.0, 4.0, 5.0, 6.0, 100.0, 101.0]
     nothing_dropped(hass, entry)
 
 
@@ -310,10 +314,10 @@ async def test_the_old_entitys_last_reading_held_back_by_the_interval_is_sent_an
     )
     await loaded(entry)
     await watch(hass, entry).async_scan()
-    await report(hass, freezer, old, 101)
+    await report(hass, freezer, old, 101, seconds=700)
     await report(hass, freezer, old, 102, seconds=10)
     await wait(hass, freezer, 2)
-    assert server.values(OLD_TAG) == [101.0], "102 waits for the interval"
+    assert server.values(OLD_TAG) == [100.0, 101.0], "102 waits for the interval"
 
     remove(hass, old)
     await wait(hass, freezer, 20)
@@ -321,20 +325,17 @@ async def test_the_old_entitys_last_reading_held_back_by_the_interval_is_sent_an
     await answer_yes(hass, entry, old, new)
     await wait(hass, freezer, 2)
 
-    assert server.values(NEW_TAG) == [101.0, 102.0], "what the old device ended on, once"
+    # The new entity's first reading, what it stands at, waits for nobody's interval,
+    assert server.values(NEW_TAG) == [100.0, 101.0, 102.0, 3.0], "what the old device ended on, once"
     assert async_get_stats(hass, entry.entry_id).dropped_throttled == 0
 
-    # The new entity's first reading waits for nobody's interval,
-    await report(hass, freezer, new, 4)
-    await wait(hass, freezer, 2)
-    assert server.values(NEW_TAG) == [101.0, 102.0, 4.0]
     # and from then on the interval is its own, its last held reading too.
-    await report(hass, freezer, new, 5, seconds=10)
+    await report(hass, freezer, new, 4, seconds=10)
     await wait(hass, freezer, 2)
-    assert server.values(NEW_TAG) == [101.0, 102.0, 4.0]
+    assert server.values(NEW_TAG) == [100.0, 101.0, 102.0, 3.0]
     await wait(hass, freezer, 600)
     await wait(hass, freezer, 2)
-    assert server.values(NEW_TAG) == [101.0, 102.0, 4.0, 5.0]
+    assert server.values(NEW_TAG) == [100.0, 101.0, 102.0, 3.0, 4.0]
     assert server.tags == {NEW_TAG}
     nothing_dropped(hass, entry)
 
@@ -362,7 +363,7 @@ async def test_a_replaced_power_sensor_keeps_the_power_sensors_pace(
     for value in (501, 502, 503):
         await report(hass, freezer, old, value, seconds=FAST_POWER_INTERVAL_SECONDS, **POWER)
     await wait(hass, freezer, 2)
-    assert server.values(OLD_TAG) == [501.0, 502.0, 503.0]
+    assert server.values(OLD_TAG) == [500.0, 501.0, 502.0, 503.0]
 
     remove(hass, old)
     await wait(hass, freezer, 3600)
@@ -376,7 +377,7 @@ async def test_a_replaced_power_sensor_keeps_the_power_sensors_pace(
     for value in (11, 12, 13):
         await report(hass, freezer, new, value, seconds=FAST_POWER_INTERVAL_SECONDS, **POWER)
     await wait(hass, freezer, 2)
-    assert server.values(NEW_TAG) == [501.0, 502.0, 503.0, 11.0, 12.0, 13.0]
+    assert server.values(NEW_TAG) == [500.0, 501.0, 502.0, 503.0, 10.0, 11.0, 12.0, 13.0]
     assert async_get_stats(hass, entry.entry_id).dropped_throttled == 0
     nothing_dropped(hass, entry)
 
@@ -405,7 +406,7 @@ async def test_what_the_new_entity_measured_before_the_answer_is_read_from_when_
     await report(hass, freezer, old, 101)
     recorder.record(old, "101", dt_util.utcnow())
     await wait(hass, freezer, 2)
-    assert server.values(OLD_TAG) == [101.0]
+    assert server.values(OLD_TAG) == [100.0, 101.0]
     acknowledged = entry.runtime_data.forwarder._acked[old]
 
     remove(hass, old)
@@ -426,7 +427,7 @@ async def test_what_the_new_entity_measured_before_the_answer_is_read_from_when_
     assert forwarder.history_boundary(new) == pytest.approx(fitted, abs=5), "the import stops there"
     await wait(hass, freezer, 120)
 
-    assert server.values(NEW_TAG) == [101.0, 3.0, 4.0, 5.0], "what the recorder has of it, once"
+    assert server.values(NEW_TAG) == [100.0, 101.0, 3.0, 4.0, 5.0], "what the recorder has of it, once"
     assert all(start.timestamp() >= fitted - 5 for entity_id, start, _ in recorder.reads if entity_id == new)
     assert [entity_id for entity_id, _, _ in recorder.reads if entity_id == old and _.timestamp() > answered] == []
     assert forwarder._acked[old] == acknowledged, "the old entity's watermark stays its own"
@@ -435,7 +436,7 @@ async def test_what_the_new_entity_measured_before_the_answer_is_read_from_when_
     await report(hass, freezer, new, 6)
     recorder.record(new, "6", dt_util.utcnow())
     await wait(hass, freezer, 2)
-    assert server.values(NEW_TAG) == [101.0, 3.0, 4.0, 5.0, 6.0]
+    assert server.values(NEW_TAG) == [100.0, 101.0, 3.0, 4.0, 5.0, 6.0]
     assert forwarder.history_boundary(new) is None, "acknowledged: Tag Historian's own line from here"
     nothing_dropped(hass, entry)
 
@@ -504,7 +505,7 @@ async def _a_gap_of_the_old_meter_read_back_while_nothing_is_taken(
     await report(hass, freezer, old, 101)
     recorder.record(old, "101", dt_util.utcnow())
     await wait(hass, freezer, 2)
-    assert server.values(OLD_TAG) == [101.0]
+    assert server.values(OLD_TAG) == [100.0, 101.0]
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
@@ -516,7 +517,7 @@ async def _a_gap_of_the_old_meter_read_back_while_nothing_is_taken(
     assert await hass.config_entries.async_setup(entry.entry_id)
     await (pause or wait)(hass, freezer, 2)
     await watch(hass, entry).async_scan()
-    assert server.values(OLD_TAG) == [101.0], "read back, and not taken"
+    assert server.values(OLD_TAG) == [100.0, 101.0], "read back, and not taken"
     return entry, old
 
 
@@ -550,7 +551,7 @@ async def test_what_was_read_back_of_the_old_entity_and_not_yet_taken_is_in_the_
     await wait(hass, freezer, 2)
 
     assert server.tags == {NEW_TAG}
-    assert server.values(NEW_TAG) == [101.0, 102.0, 103.0, 4.0], "every reading once"
+    assert server.values(NEW_TAG) == [100.0, 101.0, 102.0, 103.0, 4.0], "every reading once"
     assert server.sent_under(102.0) == [NEW_TAG]
     nothing_dropped(hass, entry)
 
@@ -585,7 +586,7 @@ async def test_what_was_not_read_back_of_the_old_entity_at_the_answer_is_counted
     await wait(hass, freezer, 2)
 
     assert server.tags == {NEW_TAG}
-    assert server.values(NEW_TAG) == [101.0, 102.0, 103.0, 4.0]
+    assert server.values(NEW_TAG) == [100.0, 101.0, 102.0, 103.0, 4.0]
     stats = async_get_stats(hass, entry.entry_id)
     assert stats.gaps_not_read == 1, "104 and 105 were never read: counted, not silent"
     assert f"{old} was replaced by {new} before everything" in caplog.text
@@ -608,7 +609,7 @@ async def test_an_answer_with_nothing_of_the_old_entity_left_to_read_counts_noth
     await report(hass, freezer, new, 4)
     await wait(hass, freezer, 2)
 
-    assert server.values(NEW_TAG) == [101.0, 4.0]
+    assert server.values(NEW_TAG) == [100.0, 101.0, 4.0]
     assert async_get_stats(hass, entry.entry_id).gaps_not_read == 0
     nothing_dropped(hass, entry)
 
@@ -651,7 +652,7 @@ async def test_a_reload_between_the_removal_and_the_answer_starts_no_tag_either(
     await wait(hass, freezer, 2)
 
     assert server.tags == {NEW_TAG}, "no tag for the entity that is gone"
-    assert server.values(NEW_TAG) == [102.0, 4.0]
+    assert server.values(NEW_TAG) == [100.0, 102.0, 3.0, 4.0]
     assert server.sent_under(102.0) == [NEW_TAG]
     nothing_dropped(hass, entry)
 

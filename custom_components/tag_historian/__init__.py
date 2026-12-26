@@ -408,6 +408,14 @@ async def _async_set_up_the_rest(
         # It was reached and did not refuse the key, which is what this waits
         # for. Whether it takes readings, the write path finds out.
         forwarder.async_start()
+
+    @callback
+    def _room_for_tags() -> None:
+        """A larger plan, a tag deleted: what was refused a tag gives its present state again."""
+        if coordinator.last_update_success and coordinator.data.tags_available > 0:
+            forwarder.async_room()
+
+    entry.async_on_unload(coordinator.async_add_listener(_room_for_tags))
     # NOT entry.async_on_unload(forwarder.async_shutdown). See
     # async_unload_entry below: the on-unload callbacks run AFTER Home
     # Assistant has begun cancelling the entry's background tasks, and one of

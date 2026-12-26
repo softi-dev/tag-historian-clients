@@ -17,6 +17,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
     async_fire_time_changed,
@@ -503,7 +504,8 @@ async def test_the_readme_automation_tells_of_a_freezer_that_is_unusually_warm_a
 async def test_a_read_that_never_answers_holds_up_neither_setup_nor_the_readings(
     hass: HomeAssistant,
 ) -> None:
-    hass.states.async_set(POWER, "100")
+    # A minute ago: the next one is not inside the minimum interval of it.
+    hass.states.async_set(POWER, "100", timestamp=dt_util.utcnow().timestamp() - 60)
     entry = make_entry(hass, [POWER])
     client = make_client()
     client.async_write.return_value = WriteResult(WriteOutcome.OK)

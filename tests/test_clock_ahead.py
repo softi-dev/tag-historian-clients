@@ -271,8 +271,8 @@ async def test_after_a_restart_the_refused_are_not_read_back_and_the_rest_is(
     server.put_right(freezer)
     await forwarder.async_shutdown()
 
-    missed(recorder, freezer, POWER, 2)
-    missed(recorder, freezer, POWER, 3)
+    missed(hass, recorder, freezer, POWER, 2)
+    missed(hass, recorder, freezer, POWER, 3)
     # Until the refused stamps are no longer ahead of anybody's clock.
     freezer.tick(timedelta(hours=3))
     again = await started(server)
@@ -342,8 +342,8 @@ async def test_the_right_time_between_two_wrong_ones_is_still_read_back(
     assert len(server.refused) == 2
     await forwarder.async_shutdown()
 
-    missed(recorder, freezer, POWER, 6)
-    missed(recorder, freezer, POWER, 7)
+    missed(hass, recorder, freezer, POWER, 6)
+    missed(hass, recorder, freezer, POWER, 7)
     freezer.tick(timedelta(hours=1))
     again = await started(server)
     await put(hass, recorder, freezer, POWER, 8)

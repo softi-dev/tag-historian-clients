@@ -115,9 +115,10 @@ async def put(hass, recorder, freezer, entity_id, value, seconds: float = 20) ->
     await spin()
 
 
-def missed(recorder, freezer, entity_id, value, seconds: float = 20) -> None:
-    """A reading the recorder has and no forwarder was there for."""
+def missed(hass, recorder, freezer, entity_id, value, seconds: float = 20) -> None:
+    """A reading Home Assistant and its recorder have and no forwarder was there for."""
     freezer.tick(timedelta(seconds=seconds))
+    hass.states.async_set(entity_id, str(value))
     recorder.record(entity_id, str(value), dt_util.utcnow())
 
 
@@ -168,7 +169,7 @@ async def test_what_came_after_the_saved_buffer_and_before_listening_is_read_bac
     await forwarder.async_shutdown()
 
     for value in (14, 15, 16):
-        missed(recorder, freezer, POWER, value)
+        missed(hass, recorder, freezer, POWER, value)
     freezer.tick(timedelta(seconds=20))
 
     server.down = False
@@ -197,7 +198,7 @@ async def test_stops_in_one_outage_leave_several_holes_and_all_are_read_back(
         await forwarder.async_shutdown()
         for _ in range(2):
             value += 1
-            missed(recorder, freezer, POWER, value)
+            missed(hass, recorder, freezer, POWER, value)
         freezer.tick(timedelta(seconds=20))
         forwarder = await started(server)
     server.down = False
@@ -265,7 +266,7 @@ async def test_an_entity_never_delivered_is_read_back_from_where_the_first_run_l
     forwarder = await started(server)
     await forwarder.async_shutdown()
     for value in (1, 2):
-        missed(recorder, freezer, POWER, value)
+        missed(hass, recorder, freezer, POWER, value)
     freezer.tick(timedelta(seconds=20))
     server.down = False
     again = await started(server)
@@ -323,7 +324,7 @@ async def test_killed_while_healthy_and_started_long_before_the_api_is_reachable
         await later(hass)
     kill(forwarder, hass_storage)
     for value in (13, 14, 15):
-        missed(recorder, freezer, POWER, value, 600)
+        missed(hass, recorder, freezer, POWER, value, 600)
     server.down = True
     freezer.tick(timedelta(seconds=5))
     await started(server)
@@ -345,7 +346,7 @@ async def test_killed_twice_before_tag_historian_could_be_asked(
     for value in (12, 13):
         kill(forwarder, hass_storage)
         server.down = True
-        missed(recorder, freezer, POWER, value)
+        missed(hass, recorder, freezer, POWER, value)
         freezer.tick(timedelta(seconds=10))
         forwarder = await started(server)
         await later(hass)
@@ -389,8 +390,8 @@ async def test_when_tag_historian_cannot_say_a_bounded_stretch_is_counted_not_se
     await later(hass)
     kill(forwarder, hass_storage)
     # Well past anything the killed run can have sent without saving it.
-    missed(recorder, freezer, POWER, 12, 3600)
-    missed(recorder, freezer, POWER, 13)
+    missed(hass, recorder, freezer, POWER, 12, 3600)
+    missed(hass, recorder, freezer, POWER, 13)
     freezer.tick(timedelta(seconds=5))
     server.cannot_tell = TagHistorianPermissionError("/api/tags")
     again = await started(server)
@@ -456,7 +457,7 @@ async def test_a_clean_stop_during_a_read_back_leaves_the_rest_to_the_next_start
         queue=[],
     )
     for value in range(11, 25):
-        missed(recorder, freezer, POWER, value)
+        missed(hass, recorder, freezer, POWER, value)
         recorder.record(DOOR, "on" if value % 2 else "off", dt_util.utcnow())
     freezer.tick(timedelta(seconds=20))
     server = Server()
@@ -808,7 +809,7 @@ async def test_killed_and_started_into_hours_of_errors_drops_nothing(
         await later(hass)
     kill(forwarder, hass_storage)
     for value in (12, 13):
-        missed(recorder, freezer, POWER, value)
+        missed(hass, recorder, freezer, POWER, value)
     server.before, server.cannot_tell = _error, BROKEN
     again = await started(server)
     await put(hass, recorder, freezer, POWER, 14)
@@ -1044,7 +1045,7 @@ async def test_a_recorder_that_fails_is_asked_again_before_anything_newer_goes(
     await later(hass)
     await forwarder.async_shutdown()
     for value in (11, 12, 13):
-        missed(recorder, freezer, POWER, value)
+        missed(hass, recorder, freezer, POWER, value)
     recorder.record(DOOR, "on", dt_util.utcnow())
     freezer.tick(timedelta(seconds=20))
     _locked(recorder, monkeypatch, 2)
@@ -1066,7 +1067,7 @@ async def test_a_recorder_that_never_answers_is_let_go_of_counted_and_kept(
     await put(hass, recorder, freezer, POWER, 10)
     await later(hass)
     await forwarder.async_shutdown()
-    missed(recorder, freezer, POWER, 11)
+    missed(hass, recorder, freezer, POWER, 11)
     freezer.tick(timedelta(seconds=20))
     _locked(recorder, monkeypatch, 10_000)
     again = await started(server)
@@ -1087,7 +1088,7 @@ async def test_a_stop_while_the_recorder_is_retried_keeps_the_gap(
     await put(hass, recorder, freezer, POWER, 10)
     await later(hass)
     await forwarder.async_shutdown()
-    missed(recorder, freezer, POWER, 11)
+    missed(hass, recorder, freezer, POWER, 11)
     freezer.tick(timedelta(seconds=20))
     _locked(recorder, monkeypatch, 1)
     again = await started(server)
@@ -1118,7 +1119,7 @@ async def test_over_the_allowance_the_stretch_between_two_runs_is_still_read_bac
     await later(hass)
     await forwarder.async_shutdown()
     for value in (13, 14, 15):
-        missed(recorder, freezer, POWER, value)
+        missed(hass, recorder, freezer, POWER, value)
     again = await started(server)
     await later(hass)
     for value in range(16, 26):
@@ -1385,7 +1386,7 @@ async def test_killed_a_reading_at_the_minimum_interval_is_not_taken_to_be_too_s
         await later(hass)
     kill(forwarder, hass_storage)
     for value in range(4, 9):
-        missed(recorder, freezer, POWER, value, 10)
+        missed(hass, recorder, freezer, POWER, value, 10)
     freezer.tick(timedelta(seconds=2))
     if stop_between:
 
@@ -1423,7 +1424,7 @@ async def test_a_reading_that_always_gets_a_500_alone_where_it_came_from_holds_n
         server.down = False
     else:
         await forwarder.async_shutdown()
-        missed(recorder, freezer, POWER, 5)
+        missed(hass, recorder, freezer, POWER, 5)
     freezer.tick(timedelta(seconds=20))
     again = await started(server, entities=entities)
     for value in range(6, 12):
@@ -1899,6 +1900,9 @@ async def test_any_order_of_outages_stops_and_kills_gives_every_reading_once(
     monkeypatch.setattr(forwarder_module, "BACKFILL_BATCH_SIZE", 2)
     monkeypatch.setattr(forwarder_module, "INFLIGHT_WAIT_SECONDS", -1)
     dice = random.Random(seed)
+    # Whether it was Home Assistant that restarted, with no states to begin
+    # with, or this integration alone, which finds them as they are.
+    restarted = random.Random(f"restarted {seed}")
     server = Server()
     locked = True
 
@@ -1970,9 +1974,12 @@ async def test_any_order_of_outages_stops_and_kills_gives_every_reading_once(
                 await asyncio.wait({stop})
             else:
                 kill(forwarder, hass_storage)
+            if restarted.random() < 0.5:
+                for entity_id in entities:
+                    hass.states.async_remove(entity_id)
             for _ in range(dice.randrange(3)):
                 value += 1
-                missed(recorder, freezer, POWER, value, dice.choice([2, 90]))
+                missed(hass, recorder, freezer, POWER, value, dice.choice([2, 90]))
             freezer.tick(timedelta(seconds=dice.choice([1, 45])))
             forwarder = await started(server, entities=entities, min_interval=interval)
             await spin()

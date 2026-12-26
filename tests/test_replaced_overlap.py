@@ -34,7 +34,7 @@ async def _old_meter_with_101_delivered(hass, loaded, freezer, recorder, server)
     await report(hass, freezer, old, 101)
     recorder.record(old, "101", dt_util.utcnow())
     await wait(hass, freezer, 2)
-    assert server.values(OLD_TAG) == [101.0]
+    assert server.values(OLD_TAG) == [100.0, 101.0]
     return entry, old
 
 
@@ -58,7 +58,7 @@ async def test_a_successor_fitted_before_the_old_one_was_marked_unavailable_lose
     await wait(hass, freezer, 5)
 
     stats = async_get_stats(hass, entry.entry_id)
-    assert (server.values(NEW_TAG), stats.gaps_not_read) == ([101.0, 3.0, 4.0, 5.0, 6.0], 0), (
+    assert (server.values(NEW_TAG), stats.gaps_not_read) == ([100.0, 101.0, 3.0, 4.0, 5.0, 6.0], 0), (
         "21 hours of the new sensor are in the recorder, newer than anything of the old "
         "one, and are neither sent nor counted"
     )
@@ -92,7 +92,7 @@ async def test_a_successor_fitted_before_the_dead_old_one_was_deleted_loses_noth
     await wait(hass, freezer, 5)
 
     stats = async_get_stats(hass, entry.entry_id)
-    assert (server.values(NEW_TAG), stats.gaps_not_read) == ([101.0, 3.0, 4.0, 5.0, 6.0], 0)
+    assert (server.values(NEW_TAG), stats.gaps_not_read) == ([100.0, 101.0, 3.0, 4.0, 5.0, 6.0], 0)
     nothing_dropped(hass, entry)
 
 
@@ -106,7 +106,7 @@ async def test_an_old_one_that_went_on_reporting_beside_its_successor_is_where_t
     await measured(hass, freezer, recorder, new, 4)
     await report(hass, freezer, old, 102, seconds=600)  # the old one, after the new one's 4
     await wait(hass, freezer, 2)
-    assert server.values(OLD_TAG) == [101.0, 102.0]
+    assert server.values(OLD_TAG) == [100.0, 101.0, 102.0]
     await measured(hass, freezer, recorder, new, 5)
     hass.states.async_set(old, STATE_UNAVAILABLE)
     await hass.async_block_till_done()
@@ -119,7 +119,7 @@ async def test_an_old_one_that_went_on_reporting_beside_its_successor_is_where_t
     await wait(hass, freezer, 5)
 
     stats = async_get_stats(hass, entry.entry_id)
-    assert (server.values(NEW_TAG), stats.gaps_not_read) == ([101.0, 102.0, 5.0, 6.0], 0), (
+    assert (server.values(NEW_TAG), stats.gaps_not_read) == ([100.0, 101.0, 102.0, 5.0, 6.0], 0), (
         "3 and 4 are older than the old one's 102, and are not put behind it"
     )
     nothing_dropped(hass, entry)

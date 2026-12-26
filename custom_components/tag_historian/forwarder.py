@@ -67,6 +67,13 @@ time (:meth:`StateForwarder._hold_trailing`), and the catch-up from the
 recorder does the same (:meth:`StateForwarder._async_backfill_entity`). It is
 still at most one reading per interval.
 
+And NO ENTITY WAITS FOR ITS NEXT CHANGE to be there at all. Home Assistant says
+nothing of a state that stays, so one chosen a moment ago - at the setup, or
+when the selection was changed - had no tag until it next changed: the product
+number of a machine for days, a door that stays shut for as long as it does. Its
+present state is sent once, with its own time
+(:meth:`StateForwarder._take_present_states`).
+
 Timing note: everything scheduled here goes through ``async_call_later``, and
 throttling compares the readings' OWN timestamps rather than a wall clock. Both
 choices are about being able to test the behaviour by moving Home Assistant's
@@ -79,6 +86,7 @@ from __future__ import annotations
 import asyncio
 import math
 from collections import deque
+from collections.abc import Container
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -499,6 +507,11 @@ class StateForwarder:
         # Everything up to it is accounted for; a gap is what lies between it
         # and the oldest reading still held.
         self._acked: dict[str, float] = {}
+        # The selected entities whose newest answered reading was refused for
+        # want of a tag (a 422 that names it). Their watermark stands past a
+        # reading Tag Historian does not have; their present state is sent
+        # again when there may be room (:meth:`_take_present_states`).
+        self._no_room: set[str] = set()
         # Per entity, the first and the last timestamp of each run of readings
         # refused for being ahead of the clock. NOT the watermark: that would
         # stand in the future, and everything measured once the clock is right
@@ -744,6 +757,11 @@ class StateForwarder:
             acked[entity_id] = max(float(stamp), acked.get(entity_id, float("-inf")))
         clean = bool(saved.get("clean"))
         self._acked = acked
+        no_room = saved.get("no_room")
+        self._no_room = {
+            renamed.get(str(entity_id), str(entity_id))
+            for entity_id in (no_room if isinstance(no_room, list) else [])
+        } & set(self._entity_ids)
         ahead = saved.get("ahead")
         for saved_id, spans in (ahead if isinstance(ahead, dict) else {}).items():
             entity_id = renamed.get(str(saved_id), str(saved_id))
@@ -774,7 +792,7 @@ class StateForwarder:
             if entity_id not in acked:
                 # Before the save below: killed before the next one, the run
                 # after this still knows.
-                self._since.setdefault(entity_id, now)
+                self._begin(entity_id, now)
         # The stretch a replaced entity's successor measured in before it was
         # sent (:meth:`succeed`): its gap begins there, once Tag Historian has
         # said how new its newest reading of the tag is.
@@ -782,7 +800,7 @@ class StateForwarder:
             entity_id = renamed.get(entity_id, entity_id)
             if entity_id in self._entity_ids and entity_id not in acked and stamp <= now:
                 self._joined[entity_id] = stamp
-                self._since[entity_id] = min(stamp, self._since.get(entity_id, now))
+                self._since[entity_id] = min(stamp, since.get(entity_id, now))
 
         items = saved.get("queue" if clean else "held")
         restored = [
@@ -925,8 +943,11 @@ class StateForwarder:
         self._holding = True
         self._listening_since = dt_util.utcnow().timestamp()
         for entity_id in self._entity_ids:
-            if entity_id not in self._acked:
-                self._since.setdefault(entity_id, self._listening_since)
+            if entity_id not in self._acked and entity_id not in self._joined:
+                self._begin(entity_id, self._listening_since)
+        if not self._in_doubt:
+            # Else when Tag Historian has said what it has of them.
+            self._take_present_states()
 
         if self._entity_ids:
             self._unsub_state = async_track_state_change_event(
@@ -1260,6 +1281,7 @@ class StateForwarder:
                 e: s for e, s in {**self._joined, **self._joining}.items() if e not in self._acked
             },
             "ahead": {e: [list(span) for span in spans] for e, spans in self._ahead.items()},
+            "no_room": sorted(self._no_room),
             "save_every": WATERMARK_SAVE_SECONDS,
             "daily_limit": self.daily_limit,
             "counters": {name: getattr(self.stats, name) for name in SAVED_COUNTERS},
@@ -1371,6 +1393,102 @@ class StateForwarder:
         if state is not None and is_power_sensor(state.attributes):
             return self._power_interval
         return self._min_interval
+
+    @callback
+    def async_room(self) -> None:
+        """The account has room for a tag again: what was refused for want of one gives its present state.
+
+        Asked at every quota poll that shows room (__init__.py). An entity that
+        changes would get its tag with its next reading anyway; one that does
+        not would wait for it after the plan had been changed to hold it.
+
+        Not while the recorder is being read, or is about to be: what it is
+        read for may be the same reading. A later poll asks again.
+        """
+        if not self._no_room or self._closed or self._stopping or self._in_doubt:
+            return
+        if self._backfill_running or (
+            self._backfill_wanted and history.recorder_ready(self.hass)
+        ):
+            return
+        self._take_present_states()
+
+    def _present_state(self, entity_id: str) -> State | None:
+        """The state an entity is in, if it is in one: not unavailable, unknown or gone."""
+        state = self.hass.states.get(entity_id)
+        return None if state is None or is_missing_state(state.state) else state
+
+    def _begin(self, entity_id: str, now: float) -> None:
+        """An entity nothing has been answered for is this forwarder's from the state it is in now.
+
+        That state is the first reading sent of it (:meth:`_take_present_states`).
+        Evicted from a full buffer, or on its way when Home Assistant is
+        killed, it is read back from here like any other - and what is older is
+        the history import's (:meth:`history_boundary`). With no state to send,
+        it begins with what this listens to. An earlier run's beginning holds.
+
+        A whole second, as what Tag Historian says it has is, and before the
+        reading.
+        """
+        begins = min(now, self._since.get(entity_id, now))
+        state = self._present_state(entity_id)
+        if state is not None and state_to_value(state.state, state.domain) is not None:
+            begins = min(begins, math.ceil(state.last_updated.timestamp()) - 1)
+        self._since[entity_id] = begins
+
+    @callback
+    def _take_present_states(self, but: Container[str] = ()) -> None:
+        """Of each entity Tag Historian has nothing of: the state it is in now, once, with its own time.
+
+        Taken as this starts to listen, in the same moment, so that nothing it
+        changes to can come before it. From then on the entity is like any
+        other: what follows is told apart by its watermark, which this reading
+        is the first to move, and which outlives a reload and a restart. So it
+        goes once - and not at all where something of the entity is held
+        already, or has been answered for in an earlier run: then the gap since
+        is read back from the recorder, the present state with it. So is what a
+        replaced entity's successor measured until it was sent (``but``,
+        :meth:`succeed`). And where Tag Historian is to be asked first what it
+        has, as after a crash, this waits for the answer.
+
+        ITS OWN TIME, the one a state change carries, which may be days ago. The
+        live part of the entity's history begins there; everything older is the
+        history import's, which is told so (:meth:`history_boundary`) and would
+        otherwise bring the same reading a second time.
+
+        One whose tag was refused for want of room has been answered for and is
+        not there. It is asked for again here: at the next start - the tag
+        quota's card reloads the entry when it is answered - and when a quota
+        poll shows room (:meth:`async_room`).
+
+        An entity that is unavailable or unknown gives its first real state
+        itself, when it has one. One whose state is a word nothing can be made
+        of is named on the counter for it now, not at its next change.
+        """
+        held = {item.entity_id for item in [*self._queue, *self._backfill, *(self._inflight or [])]}
+        never = float("-inf")
+        for entity_id in self._entity_ids:
+            if entity_id in held or entity_id in self._trailing or entity_id in but:
+                continue
+            if entity_id in self._acked and entity_id not in self._no_room:
+                continue
+            state = self._present_state(entity_id)
+            if state is None:
+                continue
+            value = state_to_value(state.state, state.domain)
+            if value is None:
+                # Once in a Home Assistant run: a reload finds the same word.
+                if entity_id not in self.stats.unstorable_entities:
+                    self._count_unstorable(entity_id, state.state)
+                continue
+            begins = max(
+                self._since.get(entity_id, never), self._doubtful_until.get(entity_id, never)
+            )
+            if state.last_updated.timestamp() <= begins:
+                continue
+            last = self._last_sent.get(entity_id)
+            self._last_sent[entity_id] = max(state.last_updated, last or state.last_updated)
+            self._enqueue(state, value)
 
     @callback
     def _handle_state_change(self, event: Event[EventStateChangedData]) -> None:
@@ -2898,6 +3016,7 @@ class StateForwarder:
             ):
                 # To the second it is sent in: all of that second.
                 before_stored[pair] = at + END_OF_SECOND
+                self._no_room.discard(entity_id)
                 if selected and current:
                     acked = self._acked.get(entity_id, float("-inf"))
                     self._same_second[entity_id] = (at, acked, set())
@@ -2926,6 +3045,7 @@ class StateForwarder:
         for entity_id, (stamp, _sent_as, _count) in doubt.items():
             if entity_id in unknown and stamp > self._acked.get(entity_id, float("-inf")):
                 self._acked[entity_id] = stamp
+        successors = set(self._joined)
         self._settle_joined(answers)
         if not recorder:
             for at, acked, held in self._same_second.values():
@@ -2944,6 +3064,8 @@ class StateForwarder:
         self.stats.queued = self._held()
         self._save_within(LOSS_SAVE_SECONDS)
         self._tidy_segments()
+        # And of whom it has nothing. Before a gap is read, which ends at it.
+        self._take_present_states(but=successors)
         # Now it is known where a gap begins.
         if self._backfill_wanted:
             self._request_backfill()
@@ -3140,6 +3262,7 @@ class StateForwarder:
 
         if result.outcome is WriteOutcome.OK:
             self._acknowledge(batch)
+            self._no_room.difference_update(item.entity_id for item in batch)
             self.stats.sent += len(batch)
             self.stats.last_error = ""
             self.stats.refused_tags = []
@@ -3162,7 +3285,9 @@ class StateForwarder:
             # distinct NAMES, and two refused entities contributing thirty
             # lines each would report 2 dropped and 98 of 100 delivered - 58
             # readings that never existed anywhere, reported as history.
-            self._acknowledge(batch, self._those_ahead(result, batch))
+            ahead = self._those_ahead(result, batch)
+            self._acknowledge(batch, ahead)
+            self._note_room(result, batch, ahead)
             elsewise = self._count_ahead(result, batch) + self._count_other(result)
             refused = result.dropped_points
             if refused is None:
@@ -3250,6 +3375,17 @@ class StateForwarder:
         # loudly, because retrying it would loop forever on the same bytes.
         self.stats.dropped_quota += len(batch)
         self.stats.last_error = result.message
+
+    def _note_room(self, result: WriteResult, batch: list[Queued], ahead: set[int]) -> None:
+        """Which of a batch's entities have a tag now, and which were refused one for want of room."""
+        refused = set(result.skipped_tags)
+        if result.outcome is WriteOutcome.PARTIAL_TAG_QUOTA and not refused:
+            return  # it does not say which
+        for index, item in enumerate(batch):
+            if tag_name_for_entity(item.encoded_for) in refused:
+                self._no_room.add(item.entity_id)
+            elif index not in ahead:
+                self._no_room.discard(item.entity_id)
 
     def _handle_server_error(self, batch: list[Queued], message: str) -> None:
         """An error of Tag Historian's own, or something nobody foresaw: nothing is dropped for it.
