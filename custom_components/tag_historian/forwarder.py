@@ -906,9 +906,17 @@ class StateForwarder:
                 self._doubt_until = max(self._doubt_until, reach)
             self._doubt_until = min(self._doubt_until, now)
             self._doubt_old = self._doubt_old or bool(saved.get("doubt_old"))
+        sent = dict(self._acked)
+        for entity_id, stamp in [
+            *((entity_id, stamp) for entity_id, (stamp, _, _) in self._doubt.items()),
+            *((item.entity_id, item.timestamp) for item in self._queue),
+        ]:
+            sent[entity_id] = max(stamp, sent.get(entity_id, stamp))
         self._marks = self.loss.restore(
             saved.get("loss"),
             followed,
+            # A crash: anything up to now.
+            {entity_id: now if self._doubt_all else stamp for entity_id, stamp in sent.items()},
             None if saved_at is None else saved_at.timestamp(),
         )
         if not clean and saved:

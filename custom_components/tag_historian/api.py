@@ -502,6 +502,8 @@ class LastReading(NamedTuple):
     stamp: float
     value: float
     unit: str | None
+    # The name the tag has now, where Tag Historian said it.
+    tag: str = ""
 
 
 def _last_reading(tag: dict[str, Any]) -> LastReading | None:
@@ -511,7 +513,8 @@ def _last_reading(tag: dict[str, Any]) -> LastReading | None:
         return None
     if tag.get("lastStatus") in ("Bad", "NotConnected"):
         return None
-    return LastReading(at.timestamp(), float(value), str(tag.get("units") or "") or None)
+    unit = str(tag.get("units") or "") or None
+    return LastReading(at.timestamp(), float(value), unit, str(tag["tagName"]))
 
 
 @dataclass(frozen=True)

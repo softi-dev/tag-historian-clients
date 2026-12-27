@@ -848,9 +848,9 @@ async def test_what_a_tag_said_last_is_read_from_the_tag_list(client, aioclient_
 
     at = datetime(2026, 12, 26, 16, tzinfo=UTC).timestamp()
     assert await client.async_get_last_readings() == {
-        "sensor.a": LastReading(at, 21.5, "°C"),
-        "sensor.was_a": LastReading(at, 21.5, "°C"),
-        "sensor.b": LastReading(at, 0.0, None),
+        "sensor.a": LastReading(at, 21.5, "°C", "sensor.a"),
+        "sensor.was_a": LastReading(at, 21.5, "°C", "sensor.a"),
+        "sensor.b": LastReading(at, 0.0, None, "sensor.b"),
     }
 
 

@@ -92,6 +92,8 @@ class Account(Server):
         self.mark_requests: list[int] = []
         # How often it was asked for the newest reading of its tags.
         self.asked_what_was_last = 0
+        # The names its tags had before, and the ones they have now.
+        self.former: dict[str, str] = {}
         self._settled = 0
 
     @staticmethod
@@ -207,11 +209,12 @@ class Account(Server):
     async def async_get_last_readings(self) -> dict[str, LastReading]:
         newest = await self.async_get_newest_readings()
         self.asked_what_was_last += 1
-        return {
-            name: LastReading(float(at), value, None)
-            for name, value, at in [*self.readings, *self.marks]
+        last = {
+            name: LastReading(float(at), value, None, name)
+            for name, value, at in self.readings
             if at == newest[name]
         }
+        return last | {was: last[now] for was, now in self.former.items() if now in last}
 
     async def async_mark_lost(self, readings: list[LostReading]) -> set[int]:
         await spin(5)
@@ -228,6 +231,12 @@ class Account(Server):
                     f"{LOST},domain={domain},entity_id={name} value={lost.value} {lost.at}"
                 )
         return ahead
+
+    def rename(self, old: str, new: str) -> None:
+        """A tag has another name from now on, and is still found by the one it had."""
+        was, now = (f",entity_id={tag.partition('.')[2]} " for tag in (old, new))
+        self.stored = [row.replace(was, now) for row in self.stored]
+        self.former[old] = new
 
 
 @pytest.fixture

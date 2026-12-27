@@ -59,7 +59,7 @@ from custom_components.tag_historian.api import (
     WriteOutcome,
     WriteResult,
 )
-from custom_components.tag_historian.const import CONF_ENTITIES, DOMAIN
+from custom_components.tag_historian.const import CONF_ENTITIES, CONF_SEND_AS, DOMAIN
 from custom_components.tag_historian.line_protocol import state_to_value
 from custom_components.tag_historian.loss import LossWatch
 from custom_components.tag_historian.sign_of_life import SignOfLife
@@ -849,20 +849,141 @@ async def test_a_mark_that_waits_outlives_the_run_that_made_it(
     assert len(account.marks) == 1
 
 
-async def test_the_mark_of_one_that_is_not_selected_any_more_does_not_go(
+async def select(hass: HomeAssistant, made: MockConfigEntry, *entities: str) -> None:
+    """The user changes the selection, which reloads the entry."""
+    hass.config_entries.async_update_entry(
+        made, options={**made.options, CONF_ENTITIES: list(entities)}
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def test_the_mark_of_one_that_is_not_selected_any_more_goes_all_the_same(
     hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
 ) -> None:
     account.down = True
-    await lose(hass, RUNNING)
+    running = await lose(hass, RUNNING)
     speed = await lose(hass, SPEED)
     await wait(hass, freezer, 400)
-    others = [entity_id for entity_id in LINE if entity_id != RUNNING]
-    hass.config_entries.async_update_entry(line, options={**line.options, CONF_ENTITIES: others})
-    await hass.async_block_till_done(wait_background_tasks=True)
+    await select(hass, line, SPEED, BOTTLES, HALL)
     account.down = False
-    await wait(hass, freezer, 600)
-    assert account.marks == [(SPEED, 0.0, speed)]
-    assert told_as_lost(hass) == [SPEED]
+    await wait(hass, freezer, 900)
+    assert sorted(account.marks) == [(RUNNING, 0.0, running), (SPEED, 0.0, speed)]
+    assert told_as_lost(hass) == [RUNNING, SPEED]
+
+
+@pytest.mark.parametrize("how", ["reload", "stop", "crash"])
+async def test_one_that_is_taken_out_of_the_selection_is_lost_to_the_line_that_goes_by_it(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer, hass_storage, how: str
+) -> None:
+    """Nobody says any more what it does. Its machine would run for as long as Home Assistant is there."""
+    await change(hass, RUNNING, "on")
+    await wait(hass, freezer, 60)
+    await select(hass, line, SPEED, BOTTLES)
+    left = second()
+    await wait(hass, freezer, 290)
+    assert account.marks == []
+    await wait(hass, freezer, 20)
+    assert account.marks == [(RUNNING, 1.0, left)], "and not the hall, which no line goes by"
+    assert told_as_lost(hass) == [RUNNING]
+
+    # Once, whatever happens then.
+    await wait(hass, freezer, 60)
+    if how == "reload":
+        assert await hass.config_entries.async_reload(line.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+    else:
+        await (off(hass, line) if how == "stop" else crash(hass, line, hass_storage))
+        freezer.tick(timedelta(hours=1))
+        await on(hass, line, freezer, takes=30)
+    account.signs.clear()
+    await minutes(hass, freezer, 30)
+    assert len(account.marks) == 1
+    assert len(account.signs) >= 29
+
+    # And chosen again it is there again, though it is as it was all the time.
+    await select(hass, line, *LINE)
+    await wait(hass, freezer, 70)
+    assert account.shown(RUNNING) == 1.0
+    assert told_as_lost(hass) == []
+
+
+async def test_taken_out_of_the_selection_and_chosen_again_nothing_has_happened(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    await select(hass, line, SPEED, BOTTLES)
+    await wait(hass, freezer, 240)
+    await select(hass, line, *LINE)
+    account.settle()
+    await wait(hass, freezer, 900)
+    assert (account.marks, account.fresh) == ([], [])
+
+
+async def test_a_line_that_comes_to_go_by_one_that_is_not_selected_any_more_is_told(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    """Its tag is there to choose from, and stands at what it was last."""
+    await select(hass, line, RUNNING, SPEED)
+    left = second()
+    await minutes(hass, freezer, 30)
+    assert account.marks == []
+    account.line = {RUNNING, HALL}
+    await minutes(hass, freezer, 3)
+    assert account.marks == [(HALL, 19.4, left)]
+
+
+async def test_what_somebody_else_sends_now_is_not_lost_because_it_is_not_sent_here(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    """The Home Assistant the machine is connected to now, say, for the same account."""
+    await wait(hass, freezer, 60)
+    await select(hass, line, SPEED, BOTTLES, HALL)
+    await wait(hass, freezer, 120)
+    account.stored.append(
+        f"state,domain=binary_sensor,entity_id=filler_running value=1 {second()}"
+    )
+    await minutes(hass, freezer, 30)
+    assert account.marks == []
+    assert len(account.signs) >= 29
+
+
+async def test_a_tag_that_was_renamed_for_another_entity_is_not_lost_with_the_one_before(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    """Tag Historian names it by both names, and would put a mark for the old one into it.
+
+    The other machine stands as the one before did: there is no reading of it yet.
+    """
+    other = "binary_sensor.filler_running_2"
+    await lose(hass, other)
+    account.rename(RUNNING, other)
+    account.line = {RUNNING, other}
+    await select(hass, line, other, SPEED, BOTTLES)
+    since = second()
+    await wait(hass, freezer, 200)
+    stood(hass, other, "off", timedelta(), device_class="running")
+    await minutes(hass, freezer, 30)
+    assert account.marks == []
+    assert account.fresh == [(other, 0.0, since + 200)]
+    assert len(account.signs) >= 29
+
+
+async def test_a_tag_that_goes_on_under_another_entity_is_not_lost_with_the_one_before(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    other = "binary_sensor.filler_running_2"
+    stood(hass, other, "off", timedelta(hours=1), device_class="running")
+    hass.config_entries.async_update_entry(
+        line,
+        options={
+            **line.options,
+            CONF_ENTITIES: [other, SPEED, BOTTLES],
+            CONF_SEND_AS: {other: RUNNING},
+        },
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+    await minutes(hass, freezer, 30)
+    assert account.marks == []
+    assert len(account.signs) >= 29
 
 
 async def test_a_mark_that_was_stored_before_a_crash_is_known_to_be(
@@ -1733,7 +1854,7 @@ async def test_the_one_that_takes_its_place_undoes_the_mark(
         stood(hass, new, 5, timedelta(minutes=1))
     made.runtime_data.forwarder.succeed(old, new, since=T0.timestamp())
     made.runtime_data.forwarder.loss.look()  # it may be time for that right then
-    account.stored = [row.replace("old_press", "new_press") for row in account.stored]
+    account.rename(old, new)
     hass.config_entries.async_update_entry(made, options={**made.options, CONF_ENTITIES: [new]})
     await hass.async_block_till_done(wait_background_tasks=True)
     await wait(hass, freezer, 130)
@@ -1741,7 +1862,7 @@ async def test_the_one_that_takes_its_place_undoes_the_mark(
     assert told_as_lost(hass) == []
     await minutes(hass, freezer, 30)
     assert len(account.marks) == 1
-    asked.assert_not_called()
+    assert asked.call_count <= 1, "whether it is the one it was that is not sent any more"
 
 
 @pytest.mark.parametrize("there", [False, True])
@@ -1765,7 +1886,7 @@ async def test_the_one_that_takes_its_place_has_nothing_to_do_with_a_mark_that_w
     since = second()
 
     made.runtime_data.forwarder.succeed(old, new, since=T0.timestamp())
-    account.stored = [row.replace("old_press", "new_press") for row in account.stored]
+    account.rename(old, new)
     hass.config_entries.async_update_entry(made, options={**made.options, CONF_ENTITIES: [new]})
     await hass.async_block_till_done(wait_background_tasks=True)
     await wait(hass, freezer, 900)
@@ -1790,7 +1911,7 @@ async def test_one_that_was_sent_beside_it_is_not_lost_when_it_takes_its_place(
     assert told_as_lost(hass) == [old]
 
     made.runtime_data.forwarder.succeed(old, new)
-    account.stored = [row.replace("old_press", "new_press") for row in account.stored]
+    account.rename(old, new)
     account.settle()
     hass.config_entries.async_update_entry(made, options={**made.options, CONF_ENTITIES: [new]})
     await hass.async_block_till_done(wait_background_tasks=True)
@@ -1813,12 +1934,11 @@ async def test_replaced_by_one_that_is_not_there_yet_it_has_the_last_value_of_th
     gone = await lose(hass, new)
 
     made.runtime_data.forwarder.succeed(old, new, since=T0.timestamp())
-    account.stored = [row.replace("old_press", "new_press") for row in account.stored]
+    account.rename(old, new)
     hass.config_entries.async_update_entry(made, options={**made.options, CONF_ENTITIES: [new]})
     await hass.async_block_till_done(wait_background_tasks=True)
     await wait(hass, freezer, 310)
     assert account.marks == [(new, 5.0, gone)]
-    assert account.asked_what_was_last == 0
 
 
 @pytest.mark.parametrize("restarted", [False, True])
@@ -1926,7 +2046,7 @@ async def test_whatever_happens_a_tag_ends_as_its_device_is(
 ) -> None:
     """Losses, returns, outages, answers that never came, stops, crashes, a buffer that is too small.
 
-    And long absences.
+    And another selection now and then, and long absences.
     """
     freezer.move_to(T0)
     dice = random.Random(f"loss {seed}")
@@ -2027,6 +2147,9 @@ async def test_whatever_happens_a_tag_ends_as_its_device_is(
             ended.append(dt_util.utcnow().timestamp())
             if step == "stop":
                 await forwarder.async_shutdown()
+                if dice.random() < 0.5:
+                    # Never none at all: then there is nothing to say anything of.
+                    selected = frozenset(e for e in devices if dice.random() < 0.7) or selected
             else:
                 while any(t.get_name() == "tag_historian_save" for t in asyncio.all_tasks()):
                     await asyncio.sleep(0)  # what is being written is on the disk a moment later
@@ -2063,7 +2186,9 @@ async def test_whatever_happens_a_tag_ends_as_its_device_is(
 
     for entity_id in devices:
         story = server.story(entity_id)
-        assert [at for _, at in story] == sorted(at for _, at in story), f"{entity_id}: in order"
+        if all(entity_id in chosen for _, _, chosen in runs):
+            # What one measured before it was taken out can be read back when it is chosen again.
+            assert [at for _, at in story] == sorted(at for _, at in story), f"{entity_id}: in order"
         for what, at in story:
             if what != LOST:
                 continue

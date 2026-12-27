@@ -16,7 +16,9 @@ tag has none from then on, until the next reading of it.
 FOR WHICH ONES. Tag Historian says so, in its answer to the sign of life: the
 tags the account's production lines go by. For no other, for the mark is a
 reading and counts as one. And not for a counter or a meter: what it stands at
-is as true while nobody can read it.
+is as true while nobody can read it. One that has been taken out of the
+selection is lost as well, where a line still goes by its tag: nobody says any
+more what its machine does.
 
 WHEN. After LOST_SECONDS without a state, so that one that comes and goes is
 left alone. Home Assistant itself comes and goes as well, and nothing it is
@@ -108,7 +110,7 @@ class Mark:
 
 def _reading(saved: Any) -> LastReading | None:
     """One read back from the file, if it is one."""
-    if not isinstance(saved, list) or len(saved) != len(LastReading._fields):
+    if not isinstance(saved, list) or len(saved) != 3:
         return None
     if not all(isinstance(n, int | float) and math.isfinite(n) for n in saved[:2]):
         return None
@@ -126,8 +128,9 @@ def is_meter(entity_id: str, attributes: Mapping[str, Any]) -> bool:
 class LossWatch:
     """Knows which of a forwarder's entities have no state, and has it mark them.
 
-    By the entities' ids as they are selected. The forwarder tells it what it
-    hears of them, what it sends, and what Tag Historian has taken.
+    By the entities' ids as they are selected - or were, for those that are not
+    any more. The forwarder tells it what it hears of them, what it sends, and
+    what Tag Historian has taken.
     """
 
     def __init__(self, hass: HomeAssistant, forwarder: StateForwarder) -> None:
@@ -135,8 +138,14 @@ class LossWatch:
         self._forwarder = forwarder
         # The tags Tag Historian wants to be told of (:meth:`want`).
         self.tags: frozenset[str] = frozenset()
-        # Since when each entity that has no state has had none. Of all of them:
-        # a line may come to go by one that is lost already.
+        # The tags that something is sent to.
+        self._served: frozenset[str] = frozenset()
+        # The entities that were sent and are not selected any more, and whose
+        # tag is none of those: up to when what there is of each can be from here.
+        self._left: dict[str, float] = {}
+        # Since when each entity that has no state has had none, and since when
+        # those have not been listened to. Of all of them: a line may come to go
+        # by one that is lost already.
         self._lost: dict[str, float] = {}
         # The newest mark of each entity that Tag Historian has taken no reading
         # of since.
@@ -162,35 +171,51 @@ class LossWatch:
     # From one run to the next
     # ------------------------------------------------------------------
 
-    def restore(self, saved: Any, renamed: Mapping[str, str], until: float | None) -> list[Mark]:
+    def restore(
+        self,
+        saved: Any,
+        renamed: Mapping[str, str],
+        sent: Mapping[str, float],
+        until: float | None,
+    ) -> list[Mark]:
         """Take up what :meth:`saved` gave. The marks that were still to be sent.
 
-        ``renamed`` are the entities that have another id since. ``until`` is when
-        all this was saved, None where nothing was: it is known that this Home
-        Assistant was there then, and not that it was there later.
+        ``renamed`` are the entities that have another id since. ``sent`` are those
+        something was sent of, or is about to be, by the ids they have now, and up
+        to when that can be. ``until`` is when all this was saved, None where
+        nothing was: it is known that this Home Assistant was there then, and not
+        that it was there later.
 
-        What is of an entity that is no longer selected is let go of. One that is
-        gone, and whose id something else has now, is not told apart from that:
-        they are sent to one tag, and it is the tag that is marked.
+        What is of an entity that is neither selected nor in :attr:`_left` is let
+        go of. One that is gone, and whose id something else has now, is not told
+        apart from that: they are sent to one tag, and it is the tag that is marked.
         """
         self._run = self.hass.data.setdefault(_RUN, _Run())
         self._before = self._run.before.setdefault(
             self._forwarder.entry.entry_id, float("-inf") if until is None else until
         )
+        selected = set(self._forwarder.entity_ids)
+        self._served = frozenset(self._forwarder.tag_of(entity_id) for entity_id in selected)
+        self._left = {
+            entity_id: stamp
+            for entity_id, stamp in sent.items()
+            if entity_id not in selected
+            and self._forwarder.tag_of(entity_id) not in self._served
+        }
+        known = selected | self._left.keys()
 
         def rows(key: str) -> list[Any]:
             found = saved.get(key) if isinstance(saved, dict) else None
             return found if isinstance(found, list) else []
 
         def readings(key: str) -> list[tuple[str, LastReading]]:
-            """Those of the entities that are selected, as far as they can be read."""
+            """Those of the entities that it knows, as far as they can be read."""
             return [
                 (entity_id, reading)
                 for row in rows(key)
                 if isinstance(row, list)
                 and row
-                and (entity_id := renamed.get(str(row[0]), str(row[0])))
-                in self._forwarder.entity_ids
+                and (entity_id := renamed.get(str(row[0]), str(row[0]))) in known
                 and (reading := _reading(row[1:])) is not None
             ]
 
@@ -202,7 +227,8 @@ class LossWatch:
 
         # Until it is answered anew: it may be a while before it can be asked.
         self.tags = frozenset(map(str, rows("tags")))
-        self._last.update(readings("last"))
+        # Of one in _left Tag Historian is asked: somebody else may send it now.
+        self._last.update(row for row in readings("last") if row[0] in selected)
         self._marked.update((mark.entity_id, mark) for mark in marks("marked"))
         waiting = marks("marks")
         for mark in waiting:
@@ -223,7 +249,7 @@ class LossWatch:
         return {
             "tags": sorted(self.tags),
             "last": [
-                [entity_id, *last]
+                [entity_id, last.stamp, last.value, last.unit]
                 for entity_id, last in self._last.items()
                 if last is not None and self._forwarder.tag_of(entity_id) in self.tags
             ],
@@ -244,6 +270,7 @@ class LossWatch:
             if state is None or is_missing_state(state.state):
                 since = now if state is None else state.last_changed
                 self._lost[entity_id] = since.timestamp()
+        self._lost.update(dict.fromkeys(self._left, now.timestamp()))
         self._unsub_started = async_at_started(self.hass, self._on_started)
 
     @callback
@@ -445,6 +472,8 @@ class LossWatch:
         if (left := started + SETTLE_SECONDS - now) > 0:
             self.unknown[entity_id] = begins
             return left
+        if entity_id in self._left and self._forwarder.holds(entity_id, float("-inf")):
+            return LOOK_SECONDS  # the last of it is still to go
         if entity_id in self._last:
             self._mark(entity_id, begins)
         elif is_meter(entity_id, self._attributes_of(entity_id)):
@@ -484,8 +513,20 @@ class LossWatch:
         finally:
             self._asking = False
         for entity_id in self.unknown:
-            self._last.setdefault(entity_id, last.get(self._forwarder.tag_of(entity_id)))
+            newest = last.get(self._forwarder.tag_of(entity_id))
+            if entity_id in self._left and newest is not None and self._goes_on(entity_id, newest):
+                newest = None
+            self._last.setdefault(entity_id, newest)
         self.look()
+
+    def _goes_on(self, entity_id: str, newest: LastReading) -> bool:
+        """Whether the tag of one that is not selected any more has its readings from another by now.
+
+        One that has taken its place here: the tag has the name of that one now,
+        and is still found by the one it had. Or somebody else, for the same
+        account: there is a reading that is newer than what was sent from here.
+        """
+        return newest.tag in self._served or newest.stamp > self._left[entity_id] + 1
 
     @callback
     def _mark(self, entity_id: str, begins: float) -> None:

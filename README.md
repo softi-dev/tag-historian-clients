@@ -533,6 +533,9 @@ the one from before.
   is not back when Home Assistant has started is marked five minutes after that
   was last there, or half a minute after the start if it was away for longer. The
   mark has the time of the start.
+- An entity you take out of the selection is marked as well if a line goes by it,
+  for nothing says any more what its machine does. When you choose it again, its
+  state is sent at once.
 - A meter or a counter is not marked: what it has counted is as true while nobody
   can read it.
 - An entity that no line goes by is not marked. Its series keeps the last value,
