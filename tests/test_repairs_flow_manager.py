@@ -9,7 +9,7 @@ doesn't support step rename_choice". Called as methods the steps all worked,
 so the cards with a menu could not be opened at all and no test said so.
 
 So here every kind of fixable card the integration raises is opened through
-``hass.data["repairs"]["flow_manager"]`` and taken down every branch to its
+Home Assistant's ``repairs_flow_manager`` and taken down every branch to its
 end: ``async_init`` with the issue, as the Repairs page does, then
 ``async_configure`` with what the dialog would send. And what each dialog
 names - its step, its choices, its refusals - is looked up in every language,
@@ -26,6 +26,7 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from homeassistant.components.repairs import repairs_flow_manager
 from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
@@ -108,7 +109,7 @@ async def repairs_page(hass: HomeAssistant) -> None:
 async def open_card(hass: HomeAssistant, issue: ir.IssueEntry) -> dict[str, Any]:
     """Press the card on the Repairs page."""
     assert issue.is_fixable
-    result = await hass.data["repairs"]["flow_manager"].async_init(
+    result = await repairs_flow_manager(hass).async_init(
         DOMAIN, data={"issue_id": issue.issue_id}
     )
     _the_words_are_there(issue, result)
@@ -122,7 +123,7 @@ async def answer(
     user_input: dict[str, Any],
 ) -> dict[str, Any]:
     """Press a choice of a menu, or Submit on a form."""
-    result = await hass.data["repairs"]["flow_manager"].async_configure(
+    result = await repairs_flow_manager(hass).async_configure(
         shown["flow_id"], user_input
     )
     _the_words_are_there(issue, result)
