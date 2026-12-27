@@ -158,6 +158,12 @@ sent again every 5 minutes, so it costs readings it did not before
 ([One tag name, one source](#one-tag-name-one-source)). And the start warns once when the tags in
 the configuration will not fit your plan ([The log](#the-log-is-the-diagnostic-surface)).
 
+**1.0.123** adds one thing, for an account that has a
+[production line](https://taghistorian.com/docs/production-lines): the collector says that it is
+there while nothing changes, and marks the tags it has lost
+([For a production line](#for-a-production-line-what-is-away-is-said)). There is nothing to set. For
+any other account it only asks, every quarter of an hour, whether there is a line.
+
 ## Windows, without Docker
 
 For the SCADA PC or the small plant server where IT does not allow Docker, the collector also
@@ -509,12 +515,57 @@ number never sets it, and neither does a Modbus row's `Deadband`, which the coll
 before sending. The OPC UA guide shows
 [how to change a tag's deadband](https://taghistorian.com/docs/opc-ua#deadband).
 
+## For a production line: what is away is said
+
+Most sources send only what changes, so a line that stands still can send as little as a collector
+whose computer has lost its power. From collector **1.0.123**, in an account that has a
+[production line](https://taghistorian.com/docs/production-lines), the collector helps to tell the two
+apart. There is nothing to set:
+
+- **It says that it is there** when nothing has changed for a minute, it has nothing left to send and
+  at least one of its sources is there. That is no reading and takes nothing from your daily
+  allowance. The API answers with the tags to watch: those your lines go by, but not counters, nor
+  tags that only another API key sends.
+- **It marks those tags as lost** when the OPC UA server, broker or Modbus device they come from has
+  been away for four minutes: the last value with the status `BadNoCommunication`, or `0` with that
+  status if the collector has had no value of the tag since it started. The line shows that time as not
+  known. A collector that has reached none of its sources since it started says nothing and marks
+  nothing; that time is not known either.
+- **Modbus devices and Sparkplug B nodes are marked sooner**, as before: at once, when the device does
+  not answer or the broker says that the node has died. That goes for every tag the collector has had a
+  good value of since it started, whether a line goes by it or not.
+- **When the source is back**, a value from before the mark is sent once more with the present time.
+  Without that the tag would stay lost until it next changed.
+
+Every mark and every value sent once more is a reading of the day's allowance. The log has a warning
+each time tags are marked after four minutes: how many, and the names of the first five.
+
+Four things are up to the plant:
+
+- **Publish a machine's state retained** on MQTT, or again every few minutes. A topic that is neither
+  has nothing to say when the collector is back at the broker, and its tag stays lost until the state
+  changes.
+- **On plain MQTT, a device that is gone while its broker is there is not seen.** The broker hands out
+  the last value and says nothing of the device. Give the machine a counter in the line as well, of all
+  its pieces or of the good ones: when the machine says that it runs and nothing is counted for ten
+  minutes, or for ten times its usual time between two counts if that is longer, the time is shown as
+  not known.
+- **Take a broker that is gone for good out of the settings, and its tags out of your lines.** While
+  one is away and the API asks for a tag the collector has never seen, or for one that was renamed in
+  Tag Historian, the collector cannot tell whether that tag is lost, and does not say that it is there.
+  A warning in the log names the tag. With only the broker taken out, a machine that goes by one of its
+  tags can be shown as running from then on.
+- **Keep the clocks right.** The API refuses readings that are more than ten minutes ahead of its own
+  clock, and they are not sent again. If such a reading is of a tag the API asked for, the tag is marked
+  as lost, and a warning in the log says why. Of other tags the log says nothing; the Tags page of the
+  Tag Historian dashboard shows which had readings refused in the last day.
+
 ## What is on the volume
 
 | Path | Direction | What it is |
 |---|---|---|
 | `/config/appsettings.json` | yours | The configuration. Written as a commented example by the first start when it is missing, and never touched by the collector after that. |
-| `/config/queue/` | the collector's | The store-and-forward queue. Bounded by `TagHistorian:StoreAndForward`: 168 hours / 512 MiB by default (about 1.5 to 1.7 million readings), oldest evicted first, every eviction logged at `Error` as data loss. A queue whose files were deleted, or that was restored from a copy, is sent from its oldest file, with a warning that readings sent before may go again - from 1.0.48; an older collector took such files as already sent. |
+| `/config/queue/` | the collector's | The store-and-forward queue. Bounded by `TagHistorian:StoreAndForward`: 168 hours / 512 MiB by default (about 1.5 to 1.7 million readings), oldest evicted first, every eviction logged at `Error` as data loss. A queue whose files were deleted, or that was restored from a copy, is sent from its oldest file, with a warning that readings sent before may go again - from 1.0.48; an older collector took such files as already sent. For an account with a production line `signs.json` lies beside them: which tags the collector has marked as lost, so that after a restart it can give them their value back. Without it they can stay lost until they change. Leave it there. |
 | `/config/queue/poison/` | the collector's | Records the API permanently rejected, quarantined as recoverable JSON lines rather than discarded. |
 | `/config/pki/` | the collector's | OPC UA certificate stores. The client certificate is generated on first start, and its identity is persisted so a container recreate does not regenerate it and break the trust you established on the PLC side. |
 | `/config/sparkplug-discovery/` | the collector's | One JSON inventory per Sparkplug edge node or device, rewritten at each birth, naming every metric it announced. |
@@ -556,8 +607,9 @@ the device's poll, reading and outage-marker counters; `tagsSkipped`, on the OPC
 the rows of the configuration not collected for a mistake the start named. The store-and-forward line is followed by a warning when the
 collector is behind with every upload full at a `BatchSize` under 5000, naming the setting in
 effect (`TagHistorian:StoreAndForward:BatchSize` where it is set, otherwise
-`TagHistorian:BatchSize`). The lines escalate to `Warning` when something needs attention
-(the Sparkplug line while its problem counters are actually growing - one sequence gap last
+`TagHistorian:BatchSize`). From 1.0.123 the store-and-forward line also has `signs=`: how often the
+API has heard that the collector [is there](#for-a-production-line-what-is-away-is-said). The lines
+escalate to `Warning` when something needs attention (the Sparkplug line while its problem counters are actually growing - one sequence gap last
 week is history, not a standing alarm; the Modbus line while its device is not connected or any
 of its tags could not be read at the last poll), and everything that costs data - retention
 eviction, quarantine, an unreadable segment - logs at `Error` with exact counts. Nothing is
