@@ -367,6 +367,41 @@ async def test_back_after_an_outage_it_is_said_until_it_is_answered(
     assert 150 <= came[-1] <= 225
 
 
+async def test_not_for_a_moment_before_home_assistant_had_started(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    """What waits is from the second it started in. Of the one before nobody here knows anything.
+
+    Nor of the first half minute, for what comes back in it was away until then.
+    """
+    await minutes(hass, freezer, 3)
+    assert await hass.config_entries.async_unload(line.entry_id)
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(hours=1))
+    account.signs.clear()
+    began = second()
+
+    async def meanwhile(_body: str) -> None:
+        if not changed:
+            changed.append(second())
+            await change(hass, RUNNING, "on")
+
+    changed: list[int] = []
+    account.before = meanwhile
+    hass.states.async_set(HALL, "18", hass.states.get(HALL).attributes)
+    assert await hass.config_entries.async_setup(line.entry_id)
+    await change(hass, HALL, 18.5)
+    for _ in range(6):
+        await pass_time(hass, freezer, 5)
+        await change(hass, RUNNING, "off")
+        await change(hass, RUNNING, "on")
+    assert changed
+    earlier = [said_for for at, said_for in account.signs if said_for < at]
+    assert [said_for for said_for in earlier if said_for < began + 30] == []
+    await pass_time(hass, freezer, 15)
+    assert account.signs
+
+
 async def test_not_before_home_assistant_has_started(
     hass: HomeAssistant, account: Account, chosen, freezer
 ) -> None:

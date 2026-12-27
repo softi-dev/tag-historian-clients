@@ -19,10 +19,14 @@ reading and counts as one. And not for a counter or a meter: what it stands at
 is as true while nobody can read it.
 
 WHEN. After LOST_SECONDS without a state, so that one that comes and goes is
-left alone; and counted from when Home Assistant had started, because until then
-nothing it is connected to is there. What was before that is this Home
-Assistant's own absence, and the mark is not for that: it has the time of the
-start then.
+left alone. Home Assistant itself comes and goes as well, and nothing it is
+connected to is there until it has started: of one that is not back by then
+nothing has been known since the run before was last there. The five minutes
+count from that, and after an hour's absence they are over when it has started:
+then it has SETTLE_SECONDS from the start, for what it comes through may need a
+moment, and until they are over it is not said that all is as it was. What was
+before the start is this Home Assistant's own absence, and the mark is not for
+that: it has the time of the start.
 
 ONCE, and again only when the entity has been back. What has been marked is
 saved, so that neither a reload nor a restart marks it a second time.
@@ -46,7 +50,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final
 
@@ -66,13 +70,25 @@ if TYPE_CHECKING:
 
 # How long an entity has no state before it is marked.
 LOST_SECONDS = 5 * 60
+# How long one that is not there when Home Assistant has started has at the least.
+SETTLE_SECONDS = 30
 # How often it is looked whether one that is marked is back, unheard.
 LOOK_SECONDS = 60
 
-# hass.data key: when this Home Assistant had started, in epoch seconds. An entry
-# may be set up long after that, or again. NOT in hass.data[DOMAIN], which holds
-# one ForwarderStats per entry id and nothing else (async_get_stats).
-_STARTED: Final = f"{DOMAIN}_started"
+# hass.data key: what is known of this run of Home Assistant (:class:`_Run`). NOT
+# in hass.data[DOMAIN], which holds one ForwarderStats per entry id and nothing
+# else (async_get_stats).
+_RUN: Final = f"{DOMAIN}_run"
+
+
+@dataclass
+class _Run:
+    """One run of Home Assistant. An entry may be set up long after its start, or again."""
+
+    # When it had started, in epoch seconds.
+    started: float | None = None
+    # Until when the run before it was there, by entry id, as far as it wrote that down.
+    before: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(eq=False)
@@ -129,10 +145,14 @@ class LossWatch:
         # because it is a meter, or because Tag Historian has nothing of it or
         # has it as lost already.
         self._last: dict[str, LastReading | None] = {}
-        # Since when those are lost that are not in there: they were lost before
-        # this could hear of them. Tag Historian is asked what it has.
+        # Since when those are lost of which nothing can be said yet. They were
+        # lost before this could hear of them, and are not in there: then Tag
+        # Historian is asked what it has. Or Home Assistant has just started.
         self.unknown: dict[str, float] = {}
         self._asking = False
+        self._run = _Run()
+        # Until when the run before this one of Home Assistant's was there.
+        self._before = float("inf")
         self._started: float | None = None
         self._unsub_started: CALLBACK_TYPE | None = None
         self._unsub_timer: CALLBACK_TYPE | None = None
@@ -142,14 +162,21 @@ class LossWatch:
     # From one run to the next
     # ------------------------------------------------------------------
 
-    def restore(self, saved: Any, renamed: Mapping[str, str]) -> list[Mark]:
+    def restore(self, saved: Any, renamed: Mapping[str, str], until: float | None) -> list[Mark]:
         """Take up what :meth:`saved` gave. The marks that were still to be sent.
 
-        ``renamed`` are the entities that have another id since. What is of an
-        entity that is no longer selected is let go of. One that is gone, and
-        whose id something else has now, is not told apart from that: they are
-        sent to one tag, and it is the tag that is marked.
+        ``renamed`` are the entities that have another id since. ``until`` is when
+        all this was saved, None where nothing was: it is known that this Home
+        Assistant was there then, and not that it was there later.
+
+        What is of an entity that is no longer selected is let go of. One that is
+        gone, and whose id something else has now, is not told apart from that:
+        they are sent to one tag, and it is the tag that is marked.
         """
+        self._run = self.hass.data.setdefault(_RUN, _Run())
+        self._before = self._run.before.setdefault(
+            self._forwarder.entry.entry_id, float("-inf") if until is None else until
+        )
 
         def rows(key: str) -> list[Any]:
             found = saved.get(key) if isinstance(saved, dict) else None
@@ -169,8 +196,8 @@ class LossWatch:
 
         def marks(key: str) -> list[Mark]:
             return [
-                Mark(entity_id, int(at), value, unit)
-                for entity_id, (at, value, unit) in readings(key)
+                Mark(entity_id, int(reading.stamp), reading.value, reading.unit)
+                for entity_id, reading in readings(key)
             ]
 
         # Until it is answered anew: it may be a while before it can be asked.
@@ -220,8 +247,10 @@ class LossWatch:
         self._unsub_started = async_at_started(self.hass, self._on_started)
 
     @callback
-    def _on_started(self, hass: HomeAssistant) -> None:
-        self._started = hass.data.setdefault(_STARTED, dt_util.utcnow().timestamp())
+    def _on_started(self, _hass: HomeAssistant) -> None:
+        if self._run.started is None:
+            self._run.started = dt_util.utcnow().timestamp()
+        self._started = self._run.started
         self.look()
 
     def _started_by(self, now: float) -> None:
@@ -390,7 +419,7 @@ class LossWatch:
             again_in = self._consider(entity_id, self._lost[entity_id], now)
             if again_in is not None:
                 waits.append(again_in)
-        if self.unknown and not self._asking:
+        if self.unknown.keys() - self._last.keys() and not self._asking:
             self._asking = True
             self._forwarder.entry.async_create_background_task(
                 self.hass, self._async_ask(), "tag_historian_loss"
@@ -407,8 +436,14 @@ class LossWatch:
             return None
         if self._last.get(entity_id, ...) is None:
             return None
-        begins = max(since, self._started or 0.0)
-        if (left := begins + LOST_SECONDS - now) > 0:
+        started = self._started or 0.0
+        begins = max(since, started)
+        # Not there when Home Assistant had started: nothing was known of it before either.
+        unknown_since = since if since > started else min(begins, self._before)
+        if (left := unknown_since + LOST_SECONDS - now) > 0:
+            return left
+        if (left := started + SETTLE_SECONDS - now) > 0:
+            self.unknown[entity_id] = begins
             return left
         if entity_id in self._last:
             self._mark(entity_id, begins)

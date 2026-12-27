@@ -773,7 +773,7 @@ class StateForwarder:
                 new,
                 new,
             )
-        self._marks = self.loss.restore(saved.get("loss"), dict(renamed))
+        followed = dict(renamed)
         # What was saved for an entity that is gone, under an id a selected
         # entity has now - the replaced meter's, whose successor was given its
         # id - is the gone one's. It is put under a name nothing else has, so
@@ -906,6 +906,11 @@ class StateForwarder:
                 self._doubt_until = max(self._doubt_until, reach)
             self._doubt_until = min(self._doubt_until, now)
             self._doubt_old = self._doubt_old or bool(saved.get("doubt_old"))
+        self._marks = self.loss.restore(
+            saved.get("loss"),
+            followed,
+            None if saved_at is None else saved_at.timestamp(),
+        )
         if not clean and saved:
             LOGGER.warning(
                 "Home Assistant did not stop cleanly last time. Tag Historian is asked what it "
@@ -2755,7 +2760,9 @@ class StateForwarder:
         """
         self._marks.append(mark)
         del self._marks[:-MAX_MARKS]
-        self.save_loss()
+        # As it goes, and not after a while: killed in between, the next run would
+        # not know that Tag Historian has it as lost, and would not undo that.
+        self._save_within(0)
         self._schedule_flush()
 
     async def async_last_readings(self) -> dict[str, LastReading]:

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import math
 import os
 import random
 from datetime import UTC, datetime, timedelta
@@ -147,7 +148,7 @@ async def crash(hass: HomeAssistant, made: MockConfigEntry, hass_storage) -> Non
 
 async def on(hass: HomeAssistant, made: MockConfigEntry, freezer, takes: int = 0) -> None:
     """Home Assistant starts, and has started so many seconds later. Another run: it remembers nothing."""
-    hass.data.pop(f"{DOMAIN}_started", None)
+    hass.data.pop(f"{DOMAIN}_run", None)
     if takes:
         hass.set_state(CoreState.starting)
     assert await hass.config_entries.async_setup(made.entry_id)
@@ -669,7 +670,7 @@ async def test_back_while_nobody_listened_it_is_the_recorder_that_says_so_when_i
     missed(hass, recorder, freezer, RUNNING, "off")
     back = second()
     freezer.tick(timedelta(seconds=30))
-    hass.data.pop(f"{DOMAIN}_started", None)
+    hass.data.pop(f"{DOMAIN}_run", None)
     assert await hass.config_entries.async_setup(line.entry_id)
     for _ in range(3):
         freezer.tick(timedelta(seconds=61))
@@ -687,23 +688,75 @@ async def test_back_while_nobody_listened_it_is_the_recorder_that_says_so_when_i
 # --------------------------------------------------------------------------
 
 
-async def test_what_is_away_while_home_assistant_starts_is_lost_from_the_start_on(
-    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+@pytest.mark.parametrize("reloaded", [False, True])
+async def test_after_a_short_restart_it_has_the_rest_of_its_five_minutes_to_come_back_in(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer, reloaded: bool
 ) -> None:
-    """Everything is, for a while. What was before it is this Home Assistant's own absence."""
+    """Everything is away for a while. What was before the start is this Home Assistant's own absence.
+
+    A reload in the middle of it begins nothing anew: it is the same Home Assistant.
+    """
+    await wait(hass, freezer, 60)
     await off(hass, line)
     for entity_id in LINE:
         await lose(hass, entity_id)
     freezer.tick(timedelta(seconds=90))
-    await on(hass, line, freezer, takes=400)
+    await on(hass, line, freezer, takes=60)
     has_started = second()
-    assert account.marks == []
     await wait(hass, freezer, 60)
     await change(hass, SPEED, 0)  # this one took a minute more
-    await wait(hass, freezer, 235)
+    if reloaded:
+        assert await hass.config_entries.async_reload(line.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+    await wait(hass, freezer, 80)
     assert account.marks == []
-    await wait(hass, freezer, 10)
+    await wait(hass, freezer, 20)
     assert account.marks == [(RUNNING, 0.0, has_started)]
+
+
+@pytest.mark.parametrize("how", ["stop", "crash"])
+async def test_not_there_when_home_assistant_is_back_after_an_hour_it_is_lost(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer, hass_storage, how: str
+) -> None:
+    """For longer than five minutes nobody has known anything of it.
+
+    And what is said first is that everything is as it was. A machine that ran an
+    hour ago would run again from then on, until its device came and said that it stands.
+    What needs a moment to come back has one, and nothing is said until it is over.
+    """
+    await change(hass, RUNNING, "on")
+    await wait(hass, freezer, 60)
+    if how == "crash":
+        await crash(hass, line, hass_storage)
+    else:
+        await off(hass, line)
+    await lose(hass, RUNNING)
+    await lose(hass, SPEED)
+    freezer.tick(timedelta(hours=1))
+    account.signs.clear()
+    marked = []
+
+    async def note() -> None:
+        marked.append(len(account.marks))
+
+    account.before_a_sign = note
+    await on(hass, line, freezer, takes=30)
+    has_started = second()
+    await wait(hass, freezer, 10)
+    await change(hass, SPEED, 0)  # this one took ten seconds more
+    await wait(hass, freezer, 15)
+    assert (account.marks, account.signs) == ([], [])
+    await wait(hass, freezer, 10)
+    assert account.marks == [(RUNNING, 1.0, has_started)]
+    await wait(hass, freezer, 100)
+    assert len(account.marks) == 1
+    assert len(marked) >= 2
+    assert set(marked) == {1}, "nothing is said of it before that"
+
+    await change(hass, RUNNING, "off")
+    back = second()
+    await wait(hass, freezer, 3)
+    assert account.story(RUNNING)[-2:] == [(LOST, has_started), (0.0, back)]
 
 
 @pytest.mark.parametrize("how", ["stop", "crash"])
@@ -953,14 +1006,13 @@ async def test_of_one_that_was_lost_before_anybody_noticed_tag_historian_knows_t
     del _saved(hass_storage)["loss"]
     await lose(hass, SPEED, how)
     freezer.tick(timedelta(days=3))
+    account.cannot_tell = TagHistorianAnsweredError("answered 500")
+    account.signs.clear()
     await on(hass, line, freezer, takes=60)
     has_started = second()
+    assert account.signs == [(has_started, has_started)], "the question which ones it is to tell of"
     account.signs.clear()
-    account.cannot_tell = TagHistorianAnsweredError("answered 500")
-    await wait(hass, freezer, 290)
-    assert len(account.signs) >= 4
-    account.signs.clear()
-    await wait(hass, freezer, 200)
+    await wait(hass, freezer, 500)
     assert (account.marks, account.signs) == ([], []), "it is not said that all is as it was"
     account.cannot_tell = None
     await wait(hass, freezer, 70)
@@ -1872,7 +1924,10 @@ async def test_a_refused_mark_rests_no_longer_for_a_clock_that_was_put_back(
 async def test_whatever_happens_a_tag_ends_as_its_device_is(
     hass: HomeAssistant, started, recorder, freezer, hass_storage, entry, monkeypatch, seed: int
 ) -> None:
-    """Losses, returns, outages, answers that never came, stops, crashes, a buffer that is too small."""
+    """Losses, returns, outages, answers that never came, stops, crashes, a buffer that is too small.
+
+    And long absences.
+    """
     freezer.move_to(T0)
     dice = random.Random(f"loss {seed}")
     monkeypatch.setattr(forwarder_module, "MAX_QUEUE_LENGTH", dice.choice([6, 5000]))
@@ -1882,7 +1937,11 @@ async def test_whatever_happens_a_tag_ends_as_its_device_is(
     server.line = {"binary_sensor.a", "sensor.c"}
     # What each of them was, from when: a state, or None.
     was: dict[str, list[tuple[float, str | None]]] = {entity_id: [] for entity_id in devices}
-    runs: list[float] = []
+    # Of each run: when it began, until when the one before was known to be there,
+    # and what was selected.
+    runs: list[tuple[float, float, frozenset[str]]] = []
+    ended: list[float] = []
+    selected = frozenset(devices)
     # Of each time it was said: for when, how much was stored by then, and whether
     # it was known which tags are to be told of.
     said: list[tuple[float, int, bool]] = []
@@ -1926,10 +1985,13 @@ async def test_whatever_happens_a_tag_ends_as_its_device_is(
             raise TagHistorianBusyError("busy", retry_after=5)
 
     async def begin():
-        hass.data.pop(f"{DOMAIN}_started", None)
-        runs.append(dt_util.utcnow().timestamp())
-        forwarder = await started(server, entities=list(devices), min_interval=interval)
-        return forwarder, SignOfLife(hass, entry, forwarder, list(devices)).async_start()
+        hass.data.pop(f"{DOMAIN}_run", None)
+        disk = hass_storage.get(KEY)
+        before = dt_util.parse_datetime(disk["data"]["saved_at"]).timestamp() if disk else 0.0
+        runs.append((dt_util.utcnow().timestamp(), before, selected))
+        entities = [entity_id for entity_id in devices if entity_id in selected]
+        forwarder = await started(server, entities=entities, min_interval=interval)
+        return forwarder, SignOfLife(hass, entry, forwarder, entities).async_start()
 
     def step_seconds() -> float:
         return dice.choice([1, 2.5, 20, 90, 280, 330, 900])
@@ -1942,6 +2004,8 @@ async def test_whatever_happens_a_tag_ends_as_its_device_is(
     forwarder, stop = await begin()
     for _ in range(45):
         freezer.tick(timedelta(seconds=step_seconds()))
+        async_fire_time_changed(hass, dt_util.utcnow())
+        await spin()
         step = dice.choice(
             ["lose"] * 4 + ["back"] * 5 + ["quiet"] * 4 + ["down", "up", "up", "stop", "kill"]
         )
@@ -1960,14 +2024,17 @@ async def test_whatever_happens_a_tag_ends_as_its_device_is(
             server.down = step == "down"
         else:
             stop()
+            ended.append(dt_util.utcnow().timestamp())
             if step == "stop":
                 await forwarder.async_shutdown()
             else:
+                while any(t.get_name() == "tag_historian_save" for t in asyncio.all_tasks()):
+                    await asyncio.sleep(0)  # what is being written is on the disk a moment later
                 kill(forwarder, hass_storage)
             if dice.random() < 0.5:
                 freezer.tick(timedelta(seconds=step_seconds()))
                 report(entity_id, dice.choice([None, devices[entity_id]]))
-            freezer.tick(timedelta(seconds=dice.choice([1, 45])))
+            freezer.tick(timedelta(seconds=dice.choice([1, 45, 3600])))
             forwarder, stop = await begin()
         await spin()
     server.before = server.before_a_mark = None
@@ -1985,6 +2052,15 @@ async def test_whatever_happens_a_tag_ends_as_its_device_is(
             since = None if value is not None else since if since is not None else when
         return since
 
+    def quiet(entity_id: str, at: float) -> float | None:
+        """Since when nothing was known of it here at that time, if nothing was."""
+        index = max(i for i, (began, _, _) in enumerate(runs) if began <= at)
+        began, before, chosen = runs[index]
+        if entity_id not in chosen:
+            return before
+        since = missing(entity_id, at)
+        return since if since is None or since > began else before
+
     for entity_id in devices:
         story = server.story(entity_id)
         assert [at for _, at in story] == sorted(at for _, at in story), f"{entity_id}: in order"
@@ -1992,15 +2068,26 @@ async def test_whatever_happens_a_tag_ends_as_its_device_is(
             if what != LOST:
                 continue
             assert entity_id in server.line
-            # Without a state then, and for five minutes from the later of that and the start.
-            since = missing(entity_id, at)
+            # Without a state then, or not selected, and until nothing had been known of it for five minutes.
+            since = quiet(entity_id, at)
             assert since is not None, f"{entity_id} was there at {at}"
-            until = min((w for w, v in was[entity_id] if w > at and v is not None), default=now)
-            assert until - at >= 299, f"{entity_id} was back after {until - at} seconds"
-        since = missing(entity_id, now)
+            until = min(
+                (
+                    max(when, began)
+                    for when, value in was[entity_id]
+                    for began, _, chosen in runs
+                    if max(when, began) > at and value is not None and entity_id in chosen
+                    and quiet(entity_id, max(when, began)) is None
+                ),
+                default=now,
+            )
+            assert until - since >= 299, f"{entity_id} was back after {until - since} seconds"
+        since = quiet(entity_id, now)
         if since is None:
             value = state_to_value(hass.states.get(entity_id).state, entity_id.partition(".")[0])
             assert server.shown(entity_id) == value, f"{entity_id} is there"
+        elif not story:
+            pass  # nothing of it was ever sent, and it has no tag
         elif entity_id in server.line:
             assert server.shown(entity_id) == LOST, f"{entity_id} is gone"
         else:
@@ -2008,15 +2095,16 @@ async def test_whatever_happens_a_tag_ends_as_its_device_is(
 
     # And whenever it was said that all was as it was, that was so: what had been
     # gone for five minutes had been marked. But for the first time ever, which is
-    # answered with what is to be marked.
+    # answered with what is to be marked. And it was never said for a time nobody
+    # here was there.
     assert any(known for _, _, known in said)
+    for end, (began, _, _) in zip(ended, runs[1:], strict=True):
+        assert not [at for at, _, _ in said if end < at < math.floor(began)]
     for at, stored, known in said:
-        began = max(run for run in runs if run <= at)
         for entity_id in server.line if known else ():
-            since = missing(entity_id, at)
-            if since is None or at - max(since, began) < 300:
+            since = quiet(entity_id, at)
+            if since is None or at - since < 300:
                 continue
-            told = [
-                row for row in server.stored[:stored] if server.name(row) == entity_id
-            ]
-            assert told and told[-1].startswith(LOST), f"{entity_id} at {at}"
+            told = Account()
+            told.stored = server.stored[:stored]
+            assert told.shown(entity_id) in (LOST, None), f"{entity_id} at {at}"

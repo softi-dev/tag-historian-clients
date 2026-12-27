@@ -30,6 +30,8 @@ A house that always talks would never have a reason to say it, and so never be
 told that a line has been made, or that one goes by another signal now. It is
 said every ASK_SECONDS all the same, right after a batch: what came while that
 one was on its way does not hold it up, and it is said for the moment before.
+But not so soon after the start that nobody here knew yet, at that moment, what
+had come back with it (loss.py).
 
 And it is said as soon as everything is sent when Tag Historian has not heard of
 this Home Assistant for a while. What has changed meanwhile has come then. What
@@ -56,6 +58,7 @@ from homeassistant.util import dt as dt_util
 from .api import AliveAnswer
 from .const import LOGGER
 from .forwarder import StateForwarder
+from .loss import SETTLE_SECONDS
 
 # How long nothing has gone out for before it is said, until Tag Historian has
 # answered how long that is to be - and what is made of an answer that cannot
@@ -110,7 +113,8 @@ class SignOfLife:
         # Why Tag Historian makes nothing of it, as it last answered.
         self._because = ""
         self._unsub_timer: CALLBACK_TYPE | None = None
-        self._started = False
+        # Since when it is said: from when Home Assistant had started. None until then.
+        self._begins_at: float | None = None
         self._stopped = False
 
     @callback
@@ -142,7 +146,7 @@ class SignOfLife:
 
     @callback
     def _on_started(self, _hass: HomeAssistant) -> None:
-        self._started = True
+        self._begins_at = self._now()
         self._look()
 
     @callback
@@ -157,28 +161,32 @@ class SignOfLife:
         if now - max(self._heard_at, self._answered_at) > AWAY_TIMES * self._every:
             self._was_away = True
         self._heard_at = now
-        if self._started:
+        if self._begins_at is not None:
             self._stats.no_sign_of_life = self._because
             self._look(after_a_batch=True)
 
     @callback
     def _look(self, *, after_a_batch: bool = False) -> None:
         """Say it, if it is time for it and nothing is in its way."""
-        if self._stopped or not self._started:
-            return
         now = self._now()
+        if self._stopped or self._begins_at is None:
+            return
         if (left := self._due() - now) > 0:
             self._look_in(left)
             return
         self._forwarder.loss.look()  # what is lost is marked first
         waiting = self._forwarder.waiting_since()
-        if waiting is not None and not (after_a_batch and now - waiting <= FRESH_SECONDS):
+        # As it was before the first of those that wait, if any do.
+        said_for = now if waiting is None else min(now, int(waiting) - 1)
+        if waiting is not None and not (
+            after_a_batch
+            and now - waiting <= FRESH_SECONDS
+            and said_for >= self._begins_at + SETTLE_SECONDS
+        ):
             why = "readings are waiting to be sent"
         elif not self._forwarder.wire_free:
             why = "the forwarder is not done with what came before"
         else:
-            # As it was before the first of those that wait, if any do.
-            said_for = now if waiting is None else min(now, int(waiting) - 1)
             self._said_at = now
             self.entry.async_create_background_task(
                 self.hass,
@@ -207,6 +215,8 @@ class SignOfLife:
             self._answered_at -= back
             self._said_at -= back
             self._not_before -= back
+            if self._begins_at is not None:
+                self._begins_at -= back
         self._looked_at = now
         return now
 

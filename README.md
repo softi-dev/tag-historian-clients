@@ -529,8 +529,10 @@ Quality**. When the entity is back its state is sent at once, also when that is
 the one from before.
 
 - A mark is one reading of your daily allowance, once each time a device is lost.
-- After Home Assistant has been restarted, the five minutes count from when it
-  has started, and the mark has that time.
+- Nor is anything known of a device while Home Assistant itself is away. One that
+  is not back when Home Assistant has started is marked five minutes after that
+  was last there, or half a minute after the start if it was away for longer. The
+  mark has the time of the start.
 - A meter or a counter is not marked: what it has counted is as true while nobody
   can read it.
 - An entity that no line goes by is not marked. Its series keeps the last value,
