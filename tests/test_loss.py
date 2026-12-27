@@ -1011,6 +1011,38 @@ async def test_a_mark_that_was_stored_before_a_crash_is_known_to_be(
     assert set(account.marks) == {(RUNNING, 0.0, gone)}
 
 
+async def test_right_after_a_start_it_is_not_said_of_a_moment_before_a_device_was_back(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    """Home Assistant has just started, and a batch is on its way. A device comes back meanwhile.
+
+    Of what waits it is said that all was as it had been until the second before. The
+    device was gone then, and nobody had told Tag Historian: whether it is has yet to
+    be seen in the half minute after the start.
+    """
+    await off(hass, line)
+    freezer.tick(timedelta(hours=1))
+    account.signs.clear()
+    await lose(hass, RUNNING)
+    hass.states.async_set(HALL, "18.5", hass.states.get(HALL).attributes)
+    back: list[int] = []
+
+    async def meanwhile(_body: str) -> None:
+        if not back:
+            freezer.tick(timedelta(seconds=2))
+            await change(hass, RUNNING, "on")
+            back.append(second())
+            freezer.tick(timedelta(seconds=1))
+
+    account.before = meanwhile
+    await on(hass, line, freezer, takes=10)
+    await change(hass, HALL, 18.6)
+    await wait(hass, freezer, 60)
+    assert back
+    assert account.signs
+    assert [at for _, at in account.signs if at < back[0]] == []
+
+
 async def test_killed_in_the_second_of_a_mark_the_next_run_knows_what_it_said(
     hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer, hass_storage
 ) -> None:
