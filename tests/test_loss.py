@@ -1011,6 +1011,24 @@ async def test_a_mark_that_was_stored_before_a_crash_is_known_to_be(
     assert set(account.marks) == {(RUNNING, 0.0, gone)}
 
 
+async def test_killed_in_the_second_of_a_mark_the_next_run_knows_what_it_said(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer, hass_storage
+) -> None:
+    """Meanwhile the device is back as it was: to whoever does not know of the mark nothing is new."""
+    gone = await lose(hass, RUNNING)
+    await wait(hass, freezer, 299)
+    while not account.marks:
+        await pass_time(hass, freezer, 1)
+    assert account.marks == [(RUNNING, 0.0, gone)]
+    await crash(hass, line, hass_storage)
+    freezer.tick(timedelta(seconds=60))
+    stood(hass, RUNNING, "off", timedelta(), device_class="running")
+    await on(hass, line, freezer, takes=60)
+    await wait(hass, freezer, 60)
+    assert account.shown(RUNNING) == 0.0
+    assert told_as_lost(hass) == []
+
+
 async def test_lost_in_an_outage_right_after_a_restart_it_is_marked_too(
     hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
 ) -> None:
