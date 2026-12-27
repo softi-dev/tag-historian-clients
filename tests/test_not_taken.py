@@ -345,6 +345,9 @@ async def test_whatever_happens_what_is_said_is_so(
     Whatever the clock does, whatever is refused, evicted or lost, over reloads
     and outages. Of one without a state it says nothing, until it is marked. And
     when all is well again it is said, within the longest that anything rests.
+
+    A clock that is set back says nothing of now. Tag Historian goes by no sign
+    of it before it has come as far as it was, less six minutes.
     """
     dice = random.Random(f"not taken {seed}")
     monkeypatch.setattr(
@@ -364,6 +367,11 @@ async def test_whatever_happens_what_is_said_is_so(
     wrong: list[str] = []
     refuses: list[WriteResult] = []
     spent = False
+    got_to = 0
+
+    def comes_to(at: int) -> None:
+        nonlocal got_to
+        got_to = max(got_to, min(at, clock.latest - 600))
 
     def stands_at(tag: str, at: int) -> float | str | None:
         """What Tag Historian has for that time: the latest there is up to then, and of one second the last that came."""
@@ -374,6 +382,8 @@ async def test_whatever_happens_what_is_said_is_so(
         nonlocal said
         known = bool(made.runtime_data.forwarder.loss.tags)
         answer = await clock.say(at)
+        known &= at.timestamp() >= got_to - 360
+        comes_to(int(at.timestamp()))
         for tag, states in was.items() if known else ():
             if interval and states[-1][0] > at.timestamp() - interval:
                 continue  # it may have been in a state for less than what is told apart
@@ -390,7 +400,10 @@ async def test_whatever_happens_what_is_said_is_so(
         if refuses:
             return refuses.pop()
         late = [row for row in rows if int(row.rsplit(" ", 1)[1]) > clock.latest]
-        account.stored.extend(row for row in rows if row not in late)
+        for row in rows:
+            if row not in late:
+                account.stored.append(row)
+                comes_to(int(row.rsplit(" ", 1)[1]))
         if not late:
             return WriteResult(WriteOutcome.OK)
         return WriteResult(
@@ -410,8 +423,8 @@ async def test_whatever_happens_what_is_said_is_so(
         was[entity_id].append((dt_util.utcnow().timestamp(), value))
         await change(hass, entity_id, state)
 
-    def put_right() -> None:
-        clock.is_put_right(hass)
+    def clock_moves(by: timedelta) -> None:
+        clock.jumps(hass, by)
         now = dt_util.utcnow().timestamp()
         for tag, states in was.items():
             was[tag] = [(min(when, now), what) for when, what in states]
@@ -430,10 +443,8 @@ async def test_whatever_happens_what_is_said_is_so(
         elif step == "lost":
             await becomes(entity_id, None)
         elif step == "clock":
-            if clock.ahead:
-                put_right()
-            else:
-                clock.jumps(hass, timedelta(minutes=dice.choice([1, 5, 9, 11, 60])))
+            off_by = dice.choice([1, 5, 9, 11, 60]) * dice.choice([1, 1, -1])
+            clock_moves(-clock.ahead or timedelta(minutes=off_by))
         elif step == "down":
             account.down = not account.down
         elif step == "refused":
@@ -450,8 +461,7 @@ async def test_whatever_happens_what_is_said_is_so(
 
     refuses.clear()
     spent = account.down = False
-    if clock.ahead:
-        put_right()
+    clock_moves(-clock.ahead)
     for value in (0.0, 1.0):
         # One that was refused for what is in it is not sent before it changes.
         for entity_id in was:
