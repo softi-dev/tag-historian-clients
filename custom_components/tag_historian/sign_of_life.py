@@ -31,6 +31,11 @@ told that a line has been made, or that one goes by another signal now. It is
 said every ASK_SECONDS all the same, right after a batch: what came while that
 one was on its way does not hold it up, and it is said for the moment before.
 
+And it is said as soon as everything is sent when Tag Historian has not heard of
+this Home Assistant for a while. What has changed meanwhile has come then. What
+has not is in no reading, and Tag Historian cannot tell that from what is still
+to come.
+
 NOBODY IS TOLD WHEN IT DOES NOT GET THROUGH. No card, no new key asked for,
 nothing said afterwards for the time that has passed: a Home Assistant without a
 network is silent, as it should be. The next one goes at its time - a day later
@@ -61,6 +66,9 @@ EVERY_MOST_SECONDS = 24 * 60 * 60
 # How often it is said at the least, whatever is sent: a new line, and a signal
 # a line goes by from now on, are known here within this time.
 ASK_SECONDS = 15 * 60
+# Nothing has been taken or answered for more than so many times as long as it
+# is to be said again after: it was away. A quiet house is heard after each.
+AWAY_TIMES = 2
 # How long a Tag Historian that does not know of it is not asked again.
 NOT_KNOWN_SECONDS = 24 * 60 * 60
 # How soon it is looked at again when it is time for it and something waits.
@@ -93,6 +101,10 @@ class SignOfLife:
         self._heard_at = float("-inf")
         self._said_at = float("-inf")
         self._not_before = float("-inf")
+        # When it was last answered, and whether nothing had been taken for a
+        # while when something was, and it has not been answered since.
+        self._answered_at = float("-inf")
+        self._was_away = False
         # The clock when it was last looked at.
         self._looked_at = float("-inf")
         # Why Tag Historian makes nothing of it, as it last answered.
@@ -141,7 +153,10 @@ class SignOfLife:
     @callback
     def _on_delivery(self) -> None:
         """Tag Historian has just taken a batch: the house talks, and is heard."""
-        self._heard_at = self._now()
+        now = self._now()
+        if now - max(self._heard_at, self._answered_at) > AWAY_TIMES * self._every:
+            self._was_away = True
+        self._heard_at = now
         if self._started:
             self._stats.no_sign_of_life = self._because
             self._look(after_a_batch=True)
@@ -189,6 +204,7 @@ class SignOfLife:
         now = dt_util.utcnow().timestamp()
         if (back := self._looked_at - now) > 0:
             self._heard_at -= back
+            self._answered_at -= back
             self._said_at -= back
             self._not_before -= back
         self._looked_at = now
@@ -197,7 +213,9 @@ class SignOfLife:
     def _due(self) -> float:
         """When it is to be said next, if nothing goes out until then."""
         when_quiet = max(self._heard_at, self._said_at) + self._every
-        when_not = self._said_at + max(self._every, ASK_SECONDS)
+        when_not = self._said_at + (
+            self._every if self._was_away else max(self._every, ASK_SECONDS)
+        )
         return max(self._not_before, min(when_quiet, when_not))
 
     # ------------------------------------------------------------------
@@ -217,6 +235,8 @@ class SignOfLife:
 
     @callback
     def _answered(self, answer: AliveAnswer | None) -> None:
+        self._answered_at = self._now()
+        self._was_away = False
         if answer is None:
             self._not_before = self._now() + NOT_KNOWN_SECONDS
             self._because = "this Tag Historian does not take it"

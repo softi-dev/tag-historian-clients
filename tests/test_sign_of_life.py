@@ -309,6 +309,64 @@ async def test_in_a_house_that_talks_none_goes_while_an_old_reading_waits(
 # --------------------------------------------------------------------------
 
 
+async def test_back_after_an_outage_it_is_said_as_soon_as_everything_is_sent(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    """In a house that talks too, and long before it would be said there again.
+
+    What has not changed meanwhile is in nothing that is sent. Until it is said that
+    it is as it was, a machine that stands is one of which nobody knows what it did
+    since the connection was back.
+    """
+
+    async def talk(rounds: int) -> None:
+        for _ in range(rounds):
+            await change(hass, HALL, round(float(hass.states.get(HALL).state) + 0.1, 1))
+            await pass_time(hass, freezer, 20)
+
+    await talk(60)
+    account.down = True
+    await talk(24)
+    account.down = False
+    account.settle()
+    account.signs.clear()
+    while not account.fresh:
+        await talk(1)
+    assert len(account.fresh) >= 24
+    assert len(account.signs) == 1
+
+    await talk(40)
+    assert len(account.signs) == 1, "once, and then again when it would have been said anyway"
+    await talk(6)
+    assert len(account.signs) == 2
+
+
+async def test_back_after_an_outage_it_is_said_until_it_is_answered(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    """Tag Historian is starting, say, and takes readings a while before it takes this. No oftener than ever."""
+
+    async def busy() -> None:
+        if second() - back < 150:
+            raise TagHistorianBusyError("just started", retry_after=0)
+
+    account.down = True
+    for step in range(24):
+        await pass_time(hass, freezer, 20)
+        await change(hass, HALL, 10 + step / 10)
+    account.down = False
+    account.settle()
+    account.signs.clear()
+    account.before_a_sign, back = busy, second()
+    for step in range(60):
+        await pass_time(hass, freezer, 5)
+        await change(hass, HALL, 20 + step / 10)
+    came = [at - back for at, _ in account.signs]
+    assert 3 <= len(came) <= 4, came
+    assert all(60 <= late - early <= 75 for early, late in pairwise(came)), came
+    assert 150 <= came[-1] <= 225
+
+
 async def test_not_before_home_assistant_has_started(
     hass: HomeAssistant, account: Account, chosen, freezer
 ) -> None:
