@@ -19,8 +19,10 @@ same: the mark has the time the device was lost.
 It is not said while a reading waits or is on its way, while a gap is read back
 or Tag Historian has yet to say what it has of what is in doubt, nor while it has
 asked to be left alone (:meth:`StateForwarder.waiting_since`,
-:attr:`StateForwarder.wire_free`). Nor before Home Assistant has started: until
-then nothing it is connected to is there.
+:attr:`StateForwarder.wire_free`). Nor while the tag of an entity a line goes by
+stands at another state than that one is in: its last reading was not taken
+(stands.py). Nor before Home Assistant has started: until then nothing it is
+connected to is there.
 
 WHAT IT IS ANSWERED: how long nothing is to have gone out before it is said
 again, and, where the account has a production line, which tags that line goes
@@ -182,10 +184,13 @@ class SignOfLife:
             after_a_batch
             and now - waiting <= FRESH_SECONDS
             and said_for >= self._begins_at + SETTLE_SECONDS
+            and said_for >= self._forwarder.loss.stands.known_since
         ):
             why = "readings are waiting to be sent"
         elif not self._forwarder.wire_free:
             why = "the forwarder is not done with what came before"
+        elif unsaid := self._forwarder.loss.stands.unsaid:
+            why = f"Tag Historian does not have the present state of {', '.join(unsaid)}"
         else:
             self._said_at = now
             self.entry.async_create_background_task(

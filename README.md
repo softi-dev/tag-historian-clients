@@ -514,9 +514,14 @@ chart changes, and it takes nothing of your daily reading allowance. It begins
 within about a quarter of an hour after you have built your first line.
 
 It is not said while readings wait to be sent, while Tag Historian has asked for
-a pause, or without a connection, and never afterwards for the time before. When
-Tag Historian has heard nothing for some minutes, the line says that it does not
-know. If no reading from that time comes afterwards, it stays so.
+a pause, or without a connection, and never afterwards for the time before. Nor
+is it said while the series of an entity the line goes by ends on another state
+than the entity is in. That happens when the clock was ahead: a reading stamped
+more than ten minutes ahead is not stored. The state is then sent once more when
+the clock is right, and after that it is said again.
+
+When Tag Historian has heard nothing for some minutes, the line says that it does
+not know. If no reading from that time comes afterwards, it stays so.
 
 **When a device is gone**, the line is told. An entity it goes by that has been
 `unavailable`, `unknown` or removed for five minutes is marked as lost: its
@@ -952,7 +957,7 @@ Everything below that needs your attention shows up in **Settings → Repairs**.
 | Today's reading allowance is spent | Holds the newest readings — through a restart too — and waits exactly as long as the API asks; it does not hammer a closed door. What no longer fits in the buffer meanwhile is over the allowance: counted, not sent later |
 | Tag Historian is busy, cannot check your key just now, or cannot be reached | Holds the readings and tries again. When Tag Historian answered (busy, or unable to take them just now: `429` or `503`), it waits as long as the API asks (half a minute when the answer names no wait, as a gateway's `503` may not), and raises a card only if that goes on for half an hour; that card never mentions your plan, because this is not about your plan. When nothing answers at all (your network or the host is down), or a gateway in front of Tag Historian answers `502` or `504` in its place, there is no wait to honour: it tries again half a minute after each failed attempt and raises no card (but for a start at which nothing answers for half an hour); the `last_error` attribute on the **readings dropped** sensor says why. A key Tag Historian could not check (it answers `503` with reason `sign_in_unavailable`) is not a key it refused (`401`), and the integration never asks you for a new one for it |
 | Tag Historian answers with an error of its own (`500`, or anything else that says nothing about the readings) | Holds the readings and tries again half a minute later, in smaller and smaller batches - asking first whether the batch was stored after all. A single reading that gets an error every time while another is taken is let go of and counted as `dropped_over_quota`; so is, after an hour of it, one that others wait behind and there is none to try beside. While nothing but errors comes back, whatever is sent, it goes on trying, and lets go of a batch, counted, only after a day of that. A card is raised when it has gone on for half an hour |
-| The machine's clock is ahead | Tag Historian does not store a reading stamped more than ten minutes ahead of its own clock. The integration counts it as `dropped_ahead_of_clock` and writes a warning with both times in the log, at most once an hour; it raises no card and does not send the reading again. The other readings are stored. Once the clock is right, new readings go through at once |
+| The machine's clock is ahead | Tag Historian does not store a reading stamped more than ten minutes ahead of its own clock. The integration counts it as `dropped_ahead_of_clock` and writes a warning with both times in the log, at most once an hour; it raises no card and does not send the reading again. The other readings are stored. Once the clock is right, new readings go through at once, and an entity a [production line](#while-a-production-line-stands-still) goes by has the state it is in sent once more |
 | Your account cannot write yet | Shows Tag Historian's own explanation, word for word |
 | **Send power sensors more often** no longer fits your plan's daily reading allowance | Sends every entity at the minimum interval, power sensors too, and says why on a card with the numbers; goes back to every 2 seconds by itself when the sum fits again - see [Power sensors more often](#power-sensors-more-often) |
 | An entity you send was renamed | Follows it and keeps its readings arriving in its history; renames the series in Tag Historian if you switched that on, or asks you on a card - see [When you rename an entity](#when-you-rename-an-entity) |

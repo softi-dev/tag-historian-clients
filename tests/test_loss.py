@@ -418,7 +418,9 @@ async def test_where_there_is_no_line_nothing_is_marked_and_nothing_is_saved_of_
     await minutes(hass, freezer, 30)
     assert account.marks == []
     await off(hass, made)
-    assert _saved(hass_storage)["loss"] == {"tags": [], "last": [], "marked": [], "marks": []}
+    saved = _saved(hass_storage)["loss"]
+    assert saved.keys() == {"tags", "last", "told", "unsaid", "marked", "marks"}
+    assert not any(saved.values())
 
 
 async def test_a_tag_historian_that_does_not_know_the_sign_gets_no_mark(

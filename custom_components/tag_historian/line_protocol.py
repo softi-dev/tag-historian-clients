@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import re
 import unicodedata
 from datetime import datetime
 
@@ -265,6 +266,9 @@ MAX_METER_ATTRIBUTE_LENGTH = 64
 MAX_FRIENDLY_NAME_LENGTH = 500
 MAX_UNIT_LENGTH = 50
 
+# Where the reading is in a line.
+_VALUE_FIELD = re.compile(r"(?<!\\) value=([^, ]+)")
+
 # Unicode's own line and paragraph separators, which some parsers end a line
 # at as readily as at a newline. The API refuses them for the same reason.
 _LINE_SEPARATORS = frozenset({"\u2028", "\u2029"})
@@ -394,6 +398,18 @@ def retag_line(line: str, encoded_for: str, entity_id: str) -> str | None:
     if measurement == _escape(encoded_for):
         measurement = _escape(entity_id)
     return f"{measurement},{_tag_set(entity_id)} {rest}"
+
+
+def value_of(line: str) -> float | None:
+    """The reading in a line :func:`encode_point` encoded, for one that was saved as a line only.
+
+    Its first unescaped space is in front of ``value``, which is the first field.
+    """
+    found = _VALUE_FIELD.search(line)
+    try:
+        return float(found[1]) if found else None
+    except ValueError:
+        return None
 
 
 def encode_batch(lines: list[str]) -> str:

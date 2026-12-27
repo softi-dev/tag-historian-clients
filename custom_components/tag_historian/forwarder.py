@@ -151,6 +151,7 @@ from .line_protocol import (
     retag_line,
     state_to_value,
     tag_name_for_entity,
+    value_of,
 )
 from .loss import LossWatch, Mark
 from .renames import registry_ids, removed_since, renamed_since
@@ -2138,6 +2139,7 @@ class StateForwarder:
     def _let_go(self, item: Queued) -> None:
         """A reading the full buffer has evicted, oldest first. Counted either way."""
         self.stats.dropped_overflow += 1
+        self.loss.stands.not_taken(self._recorded_as(item.entity_id))
         self._save_within(WATERMARK_SAVE_SECONDS)
         if self._over_allowance and self._may_forfeit(item):
             self._forfeit(item)
@@ -2636,6 +2638,8 @@ class StateForwarder:
         )
         times.extend(mark.at for mark in self._marks)
         times.extend(self.loss.unknown.values())
+        if times and max(times) > dt_util.utcnow().timestamp() + 1:
+            return 0.0  # by a clock that was ahead: nobody can say how long it has been waiting
         return min(times, default=None)
 
     @property
@@ -2710,6 +2714,17 @@ class StateForwarder:
             for item in chain(reversed(self._queue), self._backfill, self._inflight or ())
         )
 
+    def those_waiting(self) -> set[str]:
+        """The selected entities of whose tag a reading is still to be sent, or on its way."""
+        held = chain(self._queue, self._backfill, self._inflight or ())
+        targets = {item.encoded_for for item in held}
+        targets.update(self._target(entity_id) for entity_id in self._trailing)
+        return {entity_id for entity_id in self._entity_ids if self._target(entity_id) in targets}
+
+    def was_ahead(self, entity_id: str, stamp: float) -> bool:
+        """Whether its reading of then was refused for being ahead of Tag Historian's clock."""
+        return self._was_ahead(self._name_of(entity_id), stamp)
+
     @callback
     def send_held_back(self, entity_id: str) -> None:
         """A reading the interval holds back goes at once: something is to come behind it."""
@@ -2735,9 +2750,9 @@ class StateForwarder:
         value = None if state is None else state_to_value(state.state, state.domain)
         if state is None or value is None:
             return
-        since = state.last_updated
-        if since.timestamp() <= after:
-            since = dt_util.utcnow()
+        since, now = state.last_updated, dt_util.utcnow()
+        if not after < since.timestamp() <= now.timestamp():
+            since = now  # or it took that state by a clock that was ahead
             if since.timestamp() <= after:
                 return  # the clock was put back
         self._last_sent[entity_id] = since
@@ -3181,6 +3196,7 @@ class StateForwarder:
         for index, item in enumerate(batch):
             stamp, entity_id = item.timestamp, item.entity_id
             if index in ahead:
+                self._note_not_taken(item)
                 span = (stamp, stamp)
                 if entity_id in self._ahead_now and self._ahead.get(entity_id):
                     first, last = self._ahead[entity_id].pop()
@@ -3579,8 +3595,10 @@ class StateForwarder:
             nonlocal lost
             stamp, entity_id = item.timestamp, item.entity_id
             if stamp <= stored.get(entity_id, never):
+                self._note_stored(item)
                 return True
             if restored and stamp <= before_stored.get((entity_id, item.encoded_for), never):
+                self._note_stored(item)
                 if (same := self._same_second.get(entity_id)) is not None and (
                     stamp >= same[0] and stamp > same[1]
                 ):
@@ -3794,6 +3812,8 @@ class StateForwarder:
         # Answered for good either way below: the watermark moves over the
         # batch, so the recorder is never asked for it again.
         self._acknowledge(batch)
+        for item in batch:
+            self._note_not_taken(item, again=result.outcome is WriteOutcome.FORBIDDEN)
 
         if result.outcome is WriteOutcome.FORBIDDEN:
             # Permanent until a person acts. The batch is dropped rather than
@@ -3818,7 +3838,21 @@ class StateForwarder:
         """What is stored of a batch: one of an entity that was lost says that it is back."""
         for index, item in enumerate(batch):
             if index not in ahead:
-                self.loss.taken(self._recorded_as(item.entity_id), item.timestamp)
+                self._note_stored(item)
+
+    def _note_not_taken(self, item: Queued, *, again: bool = True) -> None:
+        """Tag Historian does not have this one, and is not sent it again: it is on another value.
+
+        ``again``: whether it may take the state the entity is in.
+        """
+        if (last := self._last_value.get(item.entity_id)) and last[0] == item.timestamp:
+            # One held back by the interval that has the same value says something.
+            del self._last_value[item.entity_id]
+        self.loss.stands.not_taken(self._recorded_as(item.entity_id), again=again)
+
+    def _note_stored(self, item: Queued) -> None:
+        value = value_of(item.line) if item.value is None else item.value
+        self.loss.taken(self._recorded_as(item.entity_id), item.timestamp, value)
 
     def _note_room(self, result: WriteResult, batch: list[Queued], ahead: set[int]) -> None:
         """Which of a batch's entities have a tag now, and which were refused one for want of room."""
@@ -3945,6 +3979,7 @@ class StateForwarder:
         """Let go of the reading at the front: Tag Historian cannot take it."""
         item = self._pop_oldest() if source is self._queue else source.popleft()
         self._acknowledge([item])
+        self._note_not_taken(item, again=False)
         self._doubt.pop(item.entity_id, None)
         self.stats.dropped_quota += 1
 

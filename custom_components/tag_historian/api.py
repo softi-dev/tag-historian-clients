@@ -972,7 +972,9 @@ class TagHistorianClient:
                 if response.status in (429, 502, 503, 504):
                     raise TagHistorianBusyError(said, retry_after=_parse_retry_after(response))
                 if response.status != 200:
-                    raise TagHistorianAnsweredError(said)
+                    # A clock that is ahead, most likely: it says by how much.
+                    why = (await self._read_error_body(response)).get("error")
+                    raise TagHistorianAnsweredError(f"{said}: {why}" if why else said)
                 try:
                     answer = await response.json()
                 except (aiohttp.ContentTypeError, ValueError) as err:

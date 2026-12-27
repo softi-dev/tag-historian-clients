@@ -697,6 +697,17 @@ async def test_what_does_not_answer_a_sign_of_life_is_an_error(
     assert said in str(raised.value)
 
 
+async def test_why_a_sign_of_life_is_refused_is_told(client, aioclient_mock) -> None:
+    """By a clock that is too far ahead no reading is stored, and nothing is said to be as it was."""
+    why = "The timestamp 2026-12-26T16:11:00Z is 11 minutes ahead of the server's clock"
+    aioclient_mock.post(
+        ALIVE_URL, status=400, json={"error": why, "code": "measurement.timestamp_ahead"}
+    )
+
+    with pytest.raises(TagHistorianAnsweredError, match=f"answered 400: {why}"):
+        await client.async_say_alive(dt_util.utcnow())
+
+
 READINGS_URL = "https://api.taghistorian.com/api/measurements/batch"
 LOST = [
     LostReading("sensor.a", 1798300800, 21.5, "°C"),

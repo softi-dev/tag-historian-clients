@@ -45,7 +45,8 @@ it hang on hearing of it: one that is back while no one listened - in the middle
 of a restart, say - is found, and its present state goes.
 
 Where a mark has its place among the readings, and what becomes of one that is
-not taken, is the forwarder's (:meth:`StateForwarder.mark_lost`).
+not taken, is the forwarder's (:meth:`StateForwarder.mark_lost`). Whether the tag
+of one that does have a state stands at that state is looked after in stands.py.
 """
 
 from __future__ import annotations
@@ -66,6 +67,7 @@ from .api import LastReading
 from .const import DOMAIN, LOGGER
 from .history import METER_STATE_CLASSES
 from .line_protocol import is_missing_state, state_to_value, unit_text
+from .stands import Standing
 
 if TYPE_CHECKING:
     from .forwarder import StateForwarder
@@ -154,6 +156,8 @@ class LossWatch:
         # because it is a meter, or because Tag Historian has nothing of it or
         # has it as lost already.
         self._last: dict[str, LastReading | None] = {}
+        # What the tags stand at, of those that have a state too.
+        self.stands = Standing(hass, forwarder, self._is_wanted)
         # Since when those are lost of which nothing can be said yet. They were
         # lost before this could hear of them, and are not in there: then Tag
         # Historian is asked what it has. Or Home Assistant has just started.
@@ -166,6 +170,9 @@ class LossWatch:
         self._unsub_started: CALLBACK_TYPE | None = None
         self._unsub_timer: CALLBACK_TYPE | None = None
         self._stopped = False
+
+    def _is_wanted(self, entity_id: str) -> bool:
+        return bool(self.tags) and self._forwarder.tag_of(entity_id) in self.tags
 
     # ------------------------------------------------------------------
     # From one run to the next
@@ -229,6 +236,7 @@ class LossWatch:
         self.tags = frozenset(map(str, rows("tags")))
         # Of one in _left Tag Historian is asked: somebody else may send it now.
         self._last.update(row for row in readings("last") if row[0] in selected)
+        self.stands.restore(saved, renamed, selected)
         self._marked.update((mark.entity_id, mark) for mark in marks("marked"))
         waiting = marks("marks")
         for mark in waiting:
@@ -251,10 +259,11 @@ class LossWatch:
             "last": [
                 [entity_id, last.stamp, last.value, last.unit]
                 for entity_id, last in self._last.items()
-                if last is not None and self._forwarder.tag_of(entity_id) in self.tags
+                if last is not None and self._is_wanted(entity_id)
             ],
             "marked": rows(self._marked.values()),
             "marks": rows(waiting),
+            **self.stands.saved(),
         }
 
     # ------------------------------------------------------------------
@@ -325,11 +334,20 @@ class LossWatch:
         self._last[entity_id] = LastReading(stamp, value, unit)
 
     @callback
-    def taken(self, entity_id: str, stamp: float) -> None:
-        """Tag Historian has a reading of it from ``stamp``: is that one from after the mark?
+    def taken(self, entity_id: str, stamp: float, value: float | None = None) -> None:
+        """Tag Historian has a reading of it from ``stamp``, of this value where that is known."""
+        last = self._last.get(entity_id)
+        if value is None and last is not None and math.floor(last.stamp) == math.floor(stamp):
+            value = last.value
+        self.stands.taken(entity_id, stamp, value)
+        if stamp <= dt_util.utcnow().timestamp() + 1:
+            self._is_back(entity_id, stamp)
 
-        From the next second on: to the second is what it says of its newest
-        reading, and that may be the mark itself.
+    def _is_back(self, entity_id: str, stamp: float) -> None:
+        """Its tag stands at a reading of ``stamp``: is that one from after the mark?
+
+        From the next second on: to the second is what Tag Historian says of its
+        newest reading, and that may be the mark itself.
         """
         mark = self._marked.get(entity_id)
         if mark is not None and stamp >= mark.at + 1:
@@ -339,6 +357,7 @@ class LossWatch:
     @callback
     def mark_taken(self, mark: Mark) -> None:
         """Tag Historian has a mark."""
+        self.stands.lost(mark.entity_id, mark.at)
         if mark.entity_id in self._marked:
             self._tell_of(mark.entity_id, lost=True)
 
@@ -364,13 +383,14 @@ class LossWatch:
         Tag Historian has the tag, so something of it has been sent.
         """
         for entity_id in self._forwarder.entity_ids:
-            if self._last.get(entity_id) or self._forwarder.tag_of(entity_id) not in self.tags:
+            if self._last.get(entity_id) or not self._is_wanted(entity_id):
                 continue
             self._last.pop(entity_id, None)
             state = self.hass.states.get(entity_id)
             value = None if state is None else state_to_value(state.state, state.domain)
             if state is not None and value is not None:
                 self.sends(entity_id, state, value)
+                self.stands.assume(entity_id, state.last_updated.timestamp(), value)
 
     @callback
     def no_such_tag(self, tag: str) -> bool:
@@ -403,6 +423,7 @@ class LossWatch:
         there all the time, and is marked by itself if it was not.
         """
         self._lost.pop(old, None)
+        self.stands.succeed(old, new)
         if (last := self._last.pop(old, None)) is not None:
             self._last.setdefault(new, last)
         mark = self._marked.pop(old, None)
@@ -439,7 +460,16 @@ class LossWatch:
             return
         now = dt_util.utcnow().timestamp()
         self._started_by(now)
-        waits = [LOOK_SECONDS] if self._marked else []
+        for entity_id in list(self._marked):
+            # What a clock that was ahead has stamped may come after a mark.
+            stands = self.stands.at(entity_id, now)
+            if stands is not None and stands[1] is not None:
+                self._is_back(entity_id, stands[0])
+        if self.tags and self._forwarder.wire_free:
+            self.stands.compare(now, self._lost)
+        waits = [LOOK_SECONDS] if self._marked or self.stands.unsaid else []
+        if (coming := self.stands.next_in(now)) is not None:
+            waits.append(coming)
         self.unknown = {}
         for entity_id, since in list(self._lost.items()):
             self._lost[entity_id] = min(since, now)
@@ -459,7 +489,7 @@ class LossWatch:
 
     def _consider(self, entity_id: str, since: float, now: float) -> float | None:
         """Mark one that has been lost since then, if its time is up. When to look at it again, if at all."""
-        if self._forwarder.tag_of(entity_id) not in self.tags or self.stands_lost(entity_id):
+        if not self._is_wanted(entity_id) or self.stands_lost(entity_id):
             return None
         if self._last.get(entity_id, ...) is None:
             return None
@@ -536,6 +566,8 @@ class LossWatch:
             return
         # Readings go to the second. So it is lost from the next whole one on:
         # not before the last reading of it, nor in the same second.
-        at = max(math.ceil(begins), math.floor(last.stamp) + 1)
+        stands = self.stands.at(entity_id, dt_util.utcnow().timestamp())
+        newest = max(math.floor(last.stamp), stands[0] if stands else 0)
+        at = max(math.ceil(begins), newest + 1)
         mark = self._marked[entity_id] = Mark(entity_id, at, last.value, last.unit)
         self._forwarder.mark_lost(mark)
