@@ -2281,6 +2281,51 @@ async def test_replaced_by_one_that_is_not_there_yet_it_has_the_last_value_of_th
     assert account.marks == [(new, 5.0, gone)]
 
 
+@pytest.mark.parametrize("marked", [False, True])
+@pytest.mark.parametrize("another", [False, True])
+async def test_removed_and_after_a_restart_taken_out_of_the_selection_it_is_lost(
+    hass: HomeAssistant, account: Account, chosen, freezer, another: bool, marked: bool
+) -> None:
+    """The device is broken and removed, and only later no longer chosen.
+
+    What was saved of it is kept under a name of its own from the restart on: it is
+    not to be taken for what has its id by then. Its tag is the one it was.
+    """
+    freezer.move_to(T0)
+    press = "sensor.press"
+    registry = er.async_get(hass)
+    registry.async_get_or_create("sensor", "test", "press", suggested_object_id="press")
+    stood(hass, press, 5, timedelta(hours=1))
+    stood(hass, SPEED, 0, timedelta(hours=1))
+    account.line = {press, SPEED}
+    made = await chosen(press, SPEED)
+    await wait(hass, freezer, 60)
+
+    account.down = marked
+    registry.async_remove(press)
+    hass.states.async_remove(press)
+    if another:
+        registry.async_get_or_create("sensor", "test", "another", suggested_object_id="press")
+        hass.states.async_set(press, "unavailable")
+    gone = second()
+    await off(hass, made)
+    freezer.tick(timedelta(seconds=30))
+    await on(hass, made, freezer)
+    await wait(hass, freezer, 400 if marked else 60)
+    assert account.marks == []
+    await select(hass, made, SPEED)
+    left = second()
+    account.down = False
+    await wait(hass, freezer, 400)
+    [(tag, value, at)] = account.marks
+    assert (tag, value) == (press, 5.0)
+    assert (gone if marked else left) - 1 <= at <= left + 1
+    account.signs.clear()
+    await minutes(hass, freezer, 30)
+    assert len(account.marks) == 1
+    assert len(account.signs) >= 29
+
+
 @pytest.mark.parametrize("restarted", [False, True])
 async def test_with_the_clock_put_back_a_mark_does_not_outlast_the_device(
     hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer, restarted: bool

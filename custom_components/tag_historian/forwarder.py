@@ -925,11 +925,15 @@ class StateForwarder:
                 self._doubt_until = max(self._doubt_until, reach)
             self._doubt_until = min(self._doubt_until, now)
             self._doubt_old = self._doubt_old or bool(saved.get("doubt_old"))
-        sent = dict(self._acked)
-        for entity_id, stamp in [
-            *((entity_id, stamp) for entity_id, (stamp, _, _) in self._doubt.items()),
+        sent: dict[str, float] = {}
+        for name, stamp in [
+            *self._acked.items(),
+            *((name, stamp) for name, (stamp, _, _) in self._doubt.items()),
             *((item.entity_id, item.timestamp) for item in self._queue),
         ]:
+            # One that is gone had the tag of the id it had, whatever name what
+            # was saved of it is kept under.
+            entity_id = _removed_id(name) or name
             sent[entity_id] = max(stamp, sent.get(entity_id, stamp))
         self._marks = self.loss.restore(
             saved.get("loss"),
