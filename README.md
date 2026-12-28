@@ -380,17 +380,19 @@ run against the newest Home Assistant is there to notice first.
 ## What one entity costs
 
 One selected entity is exactly one Tag Historian series — no more, no
-asterisks. The integration sends at most a single numeric reading per state
-change and never a second series for the same entity, so the count on the
-review screen is the count you will be billed for.
+asterisks. The integration never makes a second series for the same entity, so
+the count on the review screen is the count you will be billed for.
 
-An entity you have just chosen, in the setup or later, sends the state it is in
-at once, with the time it took that state. So its series is there from the start,
-also for a setting that stays the same for days. After that it sends what
-changes, and no reading while nothing changes,
+An entity you choose for the first time, in the setup or later, sends the state
+it is in at once, with the time Home Assistant last updated it. So its series is
+there from the start, also for a setting that stays the same for days. After that
+it sends what changes, and no reading while nothing changes,
 [a production line that stands still](#while-a-production-line-stands-still)
-included. (When Home Assistant starts it takes every state anew, so each entity
-is sent once then as well, with that time.)
+included. A changed attribute is a change as well: the same state is sent once
+more. (When Home Assistant starts it takes every state anew, so each entity
+is sent once then as well, with that time.) An entity that was sent before, and
+that you choose again, sends what Home Assistant's recorder has of it since then,
+and those readings count against your daily allowance.
 
 Only the entity's own state is sent as a reading, never its attributes. Two
 attributes go along to describe it: the friendly name, which becomes the
@@ -405,11 +407,9 @@ stays a level. An entity's last reading before it goes quiet is never one the
 minimum interval skipped. The newest one held back is sent once the interval is
 up, with its own time: a power that went to 0 is 0 rather than what it was a few
 seconds earlier, and the door that was opened and closed is closed. (One whose
-value is the one sent last is not, except a meter's: it says nothing new.) It is
-still at most one reading per interval and entity, so the review screen's sum
-holds - but a sensor that changes about as often as the interval, or in short
-bursts, sends more than it did before this version, at most twice as many. A
-reading is
+value is the one sent last is not, except a meter's: it says nothing new.) A
+sensor that changes about as often as the interval, or in short bursts, sends
+more than it did before version 2026.16.0, at most twice as many. A reading is
 therefore a number, or one of a small set of words that *are* a number in
 disguise: `on`/`off` for a light, a switch, a fan, an automation, a helper or a
 binary sensor, `open`/`closed` for a cover, `above_horizon`/`below_horizon` for
@@ -443,9 +443,11 @@ listed, and one you have already selected stays selected. Its state right now
 decides whether there is a reading to send, never whether you are allowed to
 choose it.
 
-`unknown` and `unavailable` are never sent, and never counted as dropped
-either: they are Home Assistant saying it has nothing to report. A gap in the
-chart means exactly that — Tag Historian never stores an invented zero.
+`unknown` and `unavailable` are never sent as a value, and never counted as
+dropped either: they are Home Assistant saying it has nothing to report, and Tag
+Historian never stores an invented zero. An entity that a production line goes
+by [is marked as lost](#while-a-production-line-stands-still) when it has been so
+for five minutes.
 
 ### Power sensors more often
 
@@ -501,17 +503,17 @@ The history import does not: it keeps the minimum interval for every entity.
 ### While a production line stands still
 
 This is for you who have built a production line in Tag Historian. Without one,
-nothing is sent while nothing changes: Tag Historian is only asked, every quarter
-of an hour, whether there is one.
+no reading is sent while nothing changes, and Tag Historian is asked every quarter
+of an hour whether there is one.
 
 A line has to know within minutes whether its machines stand, or whether Home
 Assistant has lost its power or its network. Home Assistant reports a state when
 it changes, so while a whole line stands still there is nothing to send, and from
 Tag Historian's side the two look the same. So when nothing has been sent for a
 minute, Home Assistant tells Tag Historian that it is there, and that every
-entity is as it was last sent. That is no reading. Nothing is stored for it, no
-chart changes, and it takes nothing of your daily reading allowance. It begins
-within about a quarter of an hour after you have built your first line.
+entity is as it was last sent. That is no reading, and it takes nothing of your
+daily reading allowance. It begins within about a quarter of an hour after you
+have built your first line.
 
 It is not said while readings wait to be sent, while Tag Historian has asked for
 a pause, or without a connection, and never afterwards for the time before. Nor
@@ -533,7 +535,8 @@ sets off no alarm, and a chart leaves it out until you choose **Show Bad
 Quality**. When the entity is back its state is sent at once, also when that is
 the one from before.
 
-- A mark is one reading of your daily allowance, once each time a device is lost.
+- A mark is one reading of your daily allowance, for each entity and each time it
+  is lost.
 - Nor is anything known of a device while Home Assistant itself is away. One that
   is not back when Home Assistant has started is marked five minutes after that
   was last there, or half a minute after the start if it was away for longer. The
