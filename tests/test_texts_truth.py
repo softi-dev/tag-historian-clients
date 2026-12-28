@@ -6,9 +6,15 @@ Each test has a sentence as somebody reads it, and holds what is sent against it
 # ruff: noqa: F811
 from __future__ import annotations
 
+import json
 from datetime import timedelta
+from pathlib import Path
 
 from homeassistant.core import HomeAssistant
+
+from custom_components.tag_historian import forwarder as forwarder_module
+from custom_components.tag_historian import repairs
+from custom_components.tag_historian.api import WriteOutcome, WriteResult
 
 from .test_loss import lose, wait
 from .test_no_loss import Server, drain, missed, put
@@ -171,3 +177,40 @@ async def test_a_changed_attribute_sends_the_same_state_once_more(
     await wait(hass, freezer, 10)
     assert account.readings[begin:] == [(PLUG, 1.0, at) for _, _, at in account.readings[begin:]]
     assert len(account.stored) - begin == 12
+
+
+async def test_what_is_let_go_of_while_the_allowance_is_spent_is_not_sent_later(
+    hass: HomeAssistant, started, recorder, freezer, monkeypatch
+) -> None:
+    """ "the oldest are let go, and are not sent later": the card of a spent allowance.
+
+    Until 2026.17.0 it said that they were read back from the recorder and arrived after all.
+    """
+    monkeypatch.setattr(forwarder_module, "MAX_QUEUE_LENGTH", 5)
+    freezer.move_to(T0)
+    server = Server()
+    spent = False
+
+    async def allowance(_body: str) -> WriteResult | None:
+        return WriteResult(WriteOutcome.DAILY_QUOTA, retry_after=3600) if spent else None
+
+    server.before = allowance
+    await started(server)
+    await put(hass, recorder, freezer, POWER, 10)
+    await drain(hass, freezer, 3)
+    spent = True
+    for value in range(11, 21):
+        await put(hass, recorder, freezer, POWER, value)
+    spent = False
+    freezer.tick(timedelta(hours=1))
+    await drain(hass, freezer, 20)
+
+    held = [16, 17, 18, 19, 20]
+    assert server.values() == [10, *held], "and the recorder has them all"
+
+    texts = Path(repairs.__file__).parent / "translations"
+    for language in texts.glob("*.json"):
+        card = json.loads(language.read_text(encoding="utf-8"))["issues"]["daily_quota_exceeded"]
+        words = card["description"].lower()
+        assert "recorder" not in words, language.name
+        assert "enregistreur" not in words, language.name

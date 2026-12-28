@@ -508,8 +508,8 @@ of an hour whether there is one.
 
 A line has to know within minutes whether its machines stand, or whether Home
 Assistant has lost its power or its network. Home Assistant reports a state when
-it changes, so while a whole line stands still there is nothing to send, and from
-Tag Historian's side the two look the same. So when nothing has been sent for a
+it changes, so while a whole line stands still there may be nothing to send, and
+from Tag Historian's side the two look the same. So when nothing has been sent for a
 minute, Home Assistant tells Tag Historian that it is there, and that every
 entity is as it was last sent. That is no reading, and it takes nothing of your
 daily reading allowance. It begins within about a quarter of an hour after you
@@ -523,7 +523,10 @@ more than ten minutes ahead is not stored. The state is then sent once more when
 the clock is right, and after that it is said again.
 
 When Tag Historian has heard nothing for some minutes, the line says that it does
-not know. If no reading from that time comes afterwards, it stays so.
+not know. Nor does it know once a reading has been refused because your daily
+reading allowance is spent, for then nothing is sent until the allowance starts
+anew. Readings that waited are sent afterwards, but where there is none for some
+minutes the line still does not know.
 
 **When a device is gone**, the line is told. An entity it goes by that has been
 `unavailable`, `unknown` or removed for five minutes is marked as lost: its
@@ -540,9 +543,8 @@ the one from before.
 - Nor is anything known of a device while Home Assistant itself is away. One that
   is not back when Home Assistant has started is marked five minutes after that
   was last there, or half a minute after the start if it was away for longer. The
-  mark has the time of the start. After a power cut, when Home Assistant was last
-  there is known to within five minutes only, and it may be marked that much
-  sooner.
+  mark has the time of the start. After a power cut it may be marked as early as
+  half a minute after the start.
 - An entity you take out of the selection is marked as well if a line goes by it,
   for nothing says any more what its machine does. When you choose it again, its
   state is sent at once.
@@ -556,8 +558,8 @@ Assistant goes on showing the last states, they are taken for true here as well,
 and a machine that ran when it died seems to run on. Whether a lost device
 becomes `unavailable` is up to the integration it belongs to. An entity you have
 set up through MQTT keeps its last state when its device falls silent, unless you
-have given it an `availability_topic`, or `expire_after` if the device sends at
-regular intervals
+have given it an `availability_topic` where the device's last will or its gateway
+says that it is gone, or `expire_after` if the device sends at regular intervals
 ([the settings are described here](https://www.home-assistant.io/integrations/sensor.mqtt/)).
 And if the device's messages are not retained, the entity is `unknown` after a
 start of Home Assistant until the device sends again.
@@ -958,7 +960,7 @@ Everything below that needs your attention shows up in **Settings → Repairs**.
 | What happened | What the integration does |
 |---|---|
 | Your API key was revoked | Asks for a new one through Home Assistant's normal re-authentication card, and stops retrying the dead key meanwhile. With another key each entity sends the state it is in once more |
-| Some readings exceed your plan's series count | Names the series, counts the readings that were lost, keeps sending everything else, and offers to reopen the picker so you can deselect. Once your plan has room, each of them sends the state it is in, without waiting for it to change |
+| Some readings exceed your plan's series count | Names the series, counts the readings that were lost, keeps sending everything else, and offers to reopen the picker so you can deselect. Within a quarter of an hour of there being room again, each of them sends the state it is in, without waiting for it to change |
 | Today's reading allowance is spent | Holds the newest readings — through a restart too — and waits exactly as long as the API asks; it does not hammer a closed door. What no longer fits in the buffer meanwhile is over the allowance: counted, not sent later |
 | Tag Historian is busy, cannot check your key just now, or cannot be reached | Holds the readings and tries again. When Tag Historian answered (busy, or unable to take them just now: `429` or `503`), it waits as long as the API asks (half a minute when the answer names no wait, as a gateway's `503` may not), and raises a card only if that goes on for half an hour; that card never mentions your plan, because this is not about your plan. When nothing answers at all (your network or the host is down), or a gateway in front of Tag Historian answers `502` or `504` in its place, there is no wait to honour: it tries again half a minute after each failed attempt and raises no card (but for a start at which nothing answers for half an hour); the `last_error` attribute on the **readings dropped** sensor says why. A key Tag Historian could not check (it answers `503` with reason `sign_in_unavailable`) is not a key it refused (`401`), and the integration never asks you for a new one for it |
 | Tag Historian answers with an error of its own (`500`, or anything else that says nothing about the readings) | Holds the readings and tries again half a minute later, in smaller and smaller batches - asking first whether the batch was stored after all. A single reading that gets an error every time while another is taken is let go of and counted as `dropped_over_quota`; so is, after an hour of it, one that others wait behind and there is none to try beside. While nothing but errors comes back, whatever is sent, it goes on trying, and lets go of a batch, counted, only after a day of that. A card is raised when it has gone on for half an hour |
