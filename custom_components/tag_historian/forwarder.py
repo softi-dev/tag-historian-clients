@@ -2929,6 +2929,20 @@ class StateForwarder:
                 return index
         return None
 
+    async def _async_is_there(self) -> bool:
+        """Whether Tag Historian answers a question that has nothing to do with marks."""
+        self._flushing = True
+        try:
+            await self._client.async_validate()
+        except (TagHistorianAnsweredError, TagHistorianPermissionError):
+            return True
+        except Exception as err:  # whatever it is, it is not an answer
+            LOGGER.debug("Tag Historian does not answer: %s", err)
+            return False
+        finally:
+            self._flushing = False
+        return True
+
     async def _async_send_marks(self, marks: list[Mark]) -> None:
         """Send these, and decide what is next. They are held until Tag Historian has them."""
         taken = False
@@ -3133,6 +3147,17 @@ class StateForwarder:
                     return
             finally:
                 self._flushing = False
+            if self._closed or self._paused or self._stopping:
+                return
+        if (
+            self._answered_since is False
+            and self._held()
+            and not self._stopping
+            and self._beside_the_marks() is None
+        ):
+            # Nothing that waits can tell whether it is only marks that get no
+            # answer: what an earlier run left goes in order, before anything else.
+            self._answered_since = await self._async_is_there()
             if self._closed or self._paused or self._stopping:
                 return
         self._tidy_segments()

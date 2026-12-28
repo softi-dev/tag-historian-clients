@@ -44,7 +44,7 @@ from custom_components.tag_historian.const import (
     DOMAIN,
 )
 
-from .conftest import STUB_QUOTA, make_client
+from .conftest import STUB_ACCOUNT, STUB_QUOTA, make_client
 from .test_importer import ImportClient, make_importer
 from .test_no_loss import Server, drain, kill, later, missed, put, spin
 from .test_persistence import (  # noqa: F401 - the fixtures are used by name
@@ -90,8 +90,9 @@ class Account(Server):
         self.before_a_mark = None
         # How many of them there were in each request it answered.
         self.mark_requests: list[int] = []
-        # How often it was asked for the newest reading of its tags.
+        # How often it was asked for the newest reading of its tags, and whose the key is.
         self.asked_what_was_last = 0
+        self.asked_if_there = 0
         # The names its tags had before, and the ones they have now.
         self.former: dict[str, str] = {}
         self._settled = 0
@@ -186,6 +187,12 @@ class Account(Server):
             message=f"{dropped} points dropped: tag quota exceeded (new tags: {', '.join(refused)})",
         )
 
+    async def async_validate(self) -> dict[str, object]:
+        self.asked_if_there += 1
+        if self.down:
+            raise TagHistorianConnectionError("down")
+        return STUB_ACCOUNT
+
     async def async_get_quota(self):
         if self.down:
             raise TagHistorianConnectionError("down")
@@ -249,6 +256,7 @@ async def chosen(hass: HomeAssistant, account: Account):
     """Set an entry up with a selection, against the account; unload it afterwards."""
     client = make_client()
     client.async_write.side_effect = account.async_write
+    client.async_validate.side_effect = account.async_validate
     client.async_get_quota.side_effect = account.async_get_quota
     client.async_get_newest_readings.side_effect = account.async_get_newest_readings
     client.async_say_alive.side_effect = account.async_say_alive

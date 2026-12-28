@@ -1938,6 +1938,76 @@ async def test_where_marks_alone_do_not_get_through_no_reading_waits_for_them(
     assert told_as_lost(hass) == [RUNNING]
 
 
+@pytest.mark.parametrize("starts", [1, 2])
+@pytest.mark.parametrize("others", [0, 4])
+@pytest.mark.parametrize(
+    "answer",
+    [TagHistorianConnectionError("no route"), TagHistorianBusyError("busy", retry_after=20)],
+    ids=lambda answer: type(answer).__name__,
+)
+async def test_nor_after_a_restart_when_none_of_them_may_go_before_the_others(
+    hass: HomeAssistant,
+    account: Account,
+    line: MockConfigEntry,
+    freezer,
+    recorder,
+    answer: Exception,
+    others: int,
+    starts: int,
+) -> None:
+    """What an earlier run left goes in order. Its first one waits for the mark, and may be the only one."""
+
+    async def no(_readings: list[LostReading]) -> None:
+        raise answer
+
+    account.before_a_mark = no
+    await lose(hass, RUNNING)
+    await wait(hass, freezer, 303)
+    await change(hass, RUNNING, "on")
+    recorder.record(RUNNING, "on", dt_util.utcnow())
+    for step in range(others):
+        await wait(hass, freezer, 11)
+        await change(hass, HALL, 30 + step)
+        recorder.record(HALL, str(30 + step), dt_util.utcnow())
+    for _ in range(starts):
+        await off(hass, line)
+        freezer.tick(timedelta(seconds=20))
+        await on(hass, line, freezer)
+        await wait(hass, freezer, 5)
+    late = []
+    for step in range(30):
+        await change(hass, HALL, 10 + step / 10)
+        recorder.record(HALL, str(10 + step / 10), dt_util.utcnow())
+        await wait(hass, freezer, 60)
+        if account.readings[-1][:2] != (HALL, 10 + step / 10):
+            late.append(step)
+    assert late in ([], [0], [0, 1], [0, 1, 2]), "some minutes, and then none is late"
+    assert account.shown(RUNNING) == 1.0
+
+
+@pytest.mark.parametrize("restarted", [False, True])
+async def test_where_nothing_at_all_gets_through_no_mark_is_given_up(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer, recorder, restarted: bool
+) -> None:
+    """Also when the only reading that waits is one that waits for a mark."""
+    account.down = True
+    gone = await lose(hass, RUNNING)
+    await wait(hass, freezer, 400)
+    await change(hass, RUNNING, "on")
+    recorder.record(RUNNING, "on", dt_util.utcnow())
+    back = second()
+    if restarted:
+        await off(hass, line)
+        assert account.asked_if_there == 0, "no time is spent on that while it stops"
+        freezer.tick(timedelta(seconds=20))
+        await on(hass, line, freezer)
+    await wait(hass, freezer, 3600)
+    assert account.asked_if_there <= 121, "with every try, and not in between"
+    account.down = False
+    await wait(hass, freezer, 60 if not restarted else 400)
+    assert account.story(RUNNING)[-2:] == [(LOST, gone), (1.0, back)]
+
+
 async def test_after_an_outage_no_reading_goes_past_a_mark_that_gets_no_answer_at_first(
     hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
 ) -> None:
