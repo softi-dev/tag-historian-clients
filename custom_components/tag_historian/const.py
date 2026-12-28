@@ -88,10 +88,12 @@ SIGNUP_LANGUAGES: Final = ("sv", "de", "es", "fr", "pt")
 # The three write-path limits below are PROTOCOL facts, not plan facts, so they
 # are safe to hold as constants. Each mirrors a named constant on the API side.
 
-# InfluxWriteController.MaxPointsPerRequest. Above it the endpoint answers 413.
-# Our flush batches are two orders of magnitude smaller, so this is a guard
-# against a pathological backlog drain, not a routine code path.
-MAX_POINTS_PER_REQUEST: Final = 5000
+# InfluxWriteController.MaxPointsPerRequest is 5,000, and it counts FIELDS as well
+# as lines. A reading of ours has up to five: the value, the friendly name, the
+# unit, the state class and the last reset. Above it the endpoint answers 413,
+# and stores nothing of the request. An ordinary flush is far from it; what an
+# outage has held is not.
+MAX_POINTS_PER_REQUEST: Final = 1000
 
 # Matched to the built-in influxdb integration's BATCH_BUFFER_SIZE/BATCH_TIMEOUT.
 # Two triggers, whichever comes first: a full buffer, or a quiet second. The

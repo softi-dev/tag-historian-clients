@@ -533,18 +533,30 @@ async def test_a_question_answered_for_good_is_told_apart_from_one_to_ask_again(
     assert isinstance(caught.value, TagHistorianAnsweredError) is answered
 
 
-@pytest.mark.parametrize("status", [400, 413])
 async def test_a_body_tag_historian_cannot_take_is_still_dropped(
-    client, aioclient_mock, status
+    client, aioclient_mock
 ) -> None:
     """A batch that gets the same answer every time must not be held at the
     front of the queue: it would stop every reading behind it."""
-    aioclient_mock.post(WRITE_URL, status=status, json={"message": "no"})
+    aioclient_mock.post(WRITE_URL, status=400, json={"message": "no"})
 
     result = await client.async_write(BODY)
 
     assert result.outcome is WriteOutcome.REJECTED
     assert not result.retryable
+
+
+async def test_a_body_that_is_too_large_is_sent_again_in_halves(
+    client, aioclient_mock
+) -> None:
+    """The readings in it are right, and there are too many of them in one request."""
+    aioclient_mock.post(
+        WRITE_URL, status=413, json={"code": "request too large", "maxLength": 5000}
+    )
+
+    result = await client.async_write(BODY)
+
+    assert result.outcome is WriteOutcome.SERVER_ERROR
 
 
 async def test_quota_comes_from_the_api_and_nowhere_else(
