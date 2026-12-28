@@ -1089,12 +1089,14 @@ async def test_a_stop_while_the_first_batch_is_on_its_way_neither_doubles_nor_lo
     assert [value for value, _ in of(account, POWER)][-6:] == [13.0, 14.0, 15.0, 16.0, 20.0, 21.0]
 
 
-@pytest.mark.parametrize("keeps", [True, False], ids=["it is recorded", "it is left out"])
+@pytest.mark.parametrize("keeps", ["it is recorded", "it is left out", "there is no recorder"])
 async def test_nor_by_an_outage_whatever_the_recorder_leaves_out(
-    hass: HomeAssistant, account: Account, chosen, recorder, freezer, monkeypatch, keeps: bool
+    hass: HomeAssistant, account: Account, chosen, recorder, freezer, monkeypatch, keeps: str
 ) -> None:
     """What the full buffer lets go of is read back. Of one that is not recorded there is nothing to read."""
     monkeypatch.setattr(forwarder_module, "MAX_QUEUE_LENGTH", 4)
+    if keeps == "there is no recorder":
+        monkeypatch.setattr(forwarder_module.history, "recorder_ready", lambda _hass: False)
     freezer.move_to(T0)
     stood(hass, DOOR, "on", timedelta(minutes=5))
     stood(hass, POWER, 10, timedelta(minutes=1))
@@ -1104,7 +1106,7 @@ async def test_nor_by_an_outage_whatever_the_recorder_leaves_out(
     freezer.tick(timedelta(seconds=20))
     hass.states.async_set(DOOR, "off")
     at = int(dt_util.utcnow().timestamp())
-    if keeps:
+    if keeps == "it is recorded":
         recorder.record(DOOR, "off", dt_util.utcnow())
     for value in range(11, 18):
         await put(hass, recorder, freezer, POWER, value)
@@ -1113,7 +1115,8 @@ async def test_nor_by_an_outage_whatever_the_recorder_leaves_out(
     for _ in range(30):
         await pass_time(hass, freezer, 5)
     assert of(account, DOOR)[1:] == [(0.0, at)]
-    assert [value for value, _ in of(account, POWER)] == [float(value) for value in range(10, 18)]
+    if keeps != "there is no recorder":
+        assert [value for value, _ in of(account, POWER)] == [float(value) for value in range(10, 18)]
 
 
 async def test_one_that_pushes_out_its_own_older_one_is_not_read_back_as_well(

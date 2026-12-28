@@ -911,8 +911,7 @@ class StateForwarder:
             self._segments.append(len(restored))
         while len(self._queue) > MAX_QUEUE_LENGTH:
             # A batch that was on the wire is saved on top of a full buffer.
-            item = self._pop_oldest()
-            self._left_behind[item.entity_id] = item.timestamp
+            self._pop_oldest()
             self.stats.dropped_overflow += 1
         while self._segments and self._segments[0] == 0:
             self._segments.popleft()
@@ -1640,7 +1639,9 @@ class StateForwarder:
         now and then whether it is.
 
         ``by_itself``: not behind a write that was taken, but every quarter of an
-        hour, for a house in which nothing else is sent after that. One a
+        hour, for a house in which nothing else is sent after that. One of them,
+        whatever its time: when it is taken the others follow, and while nothing
+        is, each would be one more reading that is counted as dropped. One a
         production line goes by is tried without that (stands.py).
         """
         if not self._left_behind:
@@ -1654,10 +1655,9 @@ class StateForwarder:
                 continue
             if by_itself and self.loss.is_wanted(entity_id):
                 continue
-            from_then = abs(now.timestamp() - self._left_behind[entity_id])
-            if from_then < CLOCK_AHEAD_SECONDS and self._was_ahead(
-                entity_id, self._left_behind[entity_id]
-            ):
+            refused_at = self._left_behind[entity_id]
+            too_soon = abs(now.timestamp() - refused_at) < CLOCK_AHEAD_SECONDS
+            if too_soon and not by_itself and self._was_ahead(entity_id, refused_at):
                 continue
             if len(self._queue) >= MAX_QUEUE_LENGTH:
                 return
@@ -1668,10 +1668,11 @@ class StateForwarder:
             at = state.last_updated.timestamp()
             if at > now.timestamp() or self._was_ahead(entity_id, at):
                 state = State(entity_id, state.state, state.attributes, last_updated=now)
-                self._last_sent.pop(entity_id, None)
             last = self._last_sent.get(entity_id)
             self._last_sent[entity_id] = max(state.last_updated, last or state.last_updated)
             self._enqueue(state, value)
+            if by_itself:
+                return
 
     @callback
     def _handle_state_change(self, event: Event[EventStateChangedData]) -> None:
@@ -2100,8 +2101,10 @@ class StateForwarder:
             # of history. Not before the new one is in it: the pass that reads
             # the evicted one back begins at once, and reads what is not held.
             self._let_go(self._pop_oldest())
-        if entity_id in self._left_behind:
-            # This one makes up for it, also where the clock was put back since.
+        present = self.hass.states.get(entity_id)
+        if entity_id in self._left_behind and present and present.state == state.state:
+            # The state it is in makes up for it, whatever its time: the clock may have
+            # been put back since. Not an older state, which a gap ended on.
             self._left_behind[entity_id] = min(stamp.timestamp(), self._left_behind[entity_id])
         self.stats.queued = self._held()
         self._schedule_flush()
@@ -2750,6 +2753,7 @@ class StateForwarder:
             if stamp not in self._counted.get(entity_id, ()):
                 self.stats.dropped_inflight += 1
                 self.stats.last_error = "readings from before a crash may be missing"
+            self._left_behind[entity_id] = stamp
             return 0
 
         while len(self._backfill) >= BACKFILL_BATCH_SIZE and not self._closed:
@@ -4425,7 +4429,7 @@ class StateForwarder:
             self._cancel_timer()
             self._spent_until = 0.0
             self._on_resume(None)
-        elif self._sending_ok and not (self._paused or self._stopping or self._closed):
+        elif not (self._paused or self._stopping or self._holding or self._in_doubt):
             self._catch_up(by_itself=True)
 
     @callback

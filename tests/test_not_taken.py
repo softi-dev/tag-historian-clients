@@ -271,7 +271,10 @@ async def test_what_is_not_known_of_a_tag_is_not_known_after_a_restart_either(
 async def test_what_no_line_goes_by_is_as_it_was(
     hass: HomeAssistant, account: Account, line: MockConfigEntry, clock: Clock, freezer
 ) -> None:
-    """It is refused and counted, and stands in nobody's way. The state it is in goes once when the clock is right."""
+    """It is refused and counted, and stands in nobody's way. The state it is in goes once when the clock is right.
+
+    That of one of them, and when it has been taken that of the other.
+    """
     clock.jumps(hass, HOUR)
     await change(hass, HALL, 25)
     await change(hass, BOTTLES, 5121)
@@ -281,9 +284,9 @@ async def test_what_no_line_goes_by_is_as_it_was(
     account.signs.clear()
     settled = len(account.fresh)
     await minutes(hass, freezer, 30)
-    assert account.requests == asked + 1
+    assert account.requests == asked + 2
     assert sorted(row[:2] for row in account.fresh[settled:]) == [(BOTTLES, 5121.0), (HALL, 25.0)]
-    assert len(account.signs) >= 27, "but for the minutes in which something was sent"
+    assert len(account.signs) >= 26, "but for the minutes in which something was sent"
 
 
 async def test_one_that_changes_again_needs_nothing(
