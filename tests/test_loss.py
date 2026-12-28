@@ -2443,6 +2443,52 @@ async def test_with_the_clock_put_back_a_mark_does_not_outlast_the_device(
     assert len(account.marks) == 1
 
 
+@pytest.mark.parametrize("back", [30, 600, 1500])
+async def test_with_the_clock_put_back_to_before_the_last_reading_one_loss_is_one_mark(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer, back: int
+) -> None:
+    """However long there is no connection. No mark counts before the clock is past that reading."""
+    account.down = True
+    await wait(hass, freezer, 60)
+    await change(hass, RUNNING, "on")
+    await wait(hass, freezer, 5)
+    await lose(hass, RUNNING)
+    await wait(hass, freezer, 20)
+    await put_back(hass, freezer, timedelta(seconds=back))
+    made = set()
+    for _ in range(60):
+        await wait(hass, freezer, 60)
+        waiting = [mark.at for mark in line.runtime_data.forwarder._marks]
+        assert len(waiting) <= 1
+        made.update(waiting)
+    assert len(made) <= 2, "not another one at every look"
+    account.down = False
+    await wait(hass, freezer, 60)
+    assert len(account.marks) == 1
+    assert account.shown(RUNNING) == LOST
+    account.signs.clear()
+    await minutes(hass, freezer, 30)
+    assert len(account.marks) == 1
+    assert len(account.signs) >= 29
+
+
+@pytest.mark.parametrize("back", [5, 61, 300])
+@pytest.mark.parametrize("up", [10, 400])
+async def test_taken_out_of_the_selection_just_before_the_clock_is_put_back_it_is_lost(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer, up: int, back: int
+) -> None:
+    """Its last reading is then of a time that is still to come, and a mark of now lies before it."""
+    await wait(hass, freezer, up)
+    await change(hass, RUNNING, "on")
+    await wait(hass, freezer, 3)
+    await select(hass, line, SPEED, BOTTLES, HALL)
+    await put_back(hass, freezer, timedelta(seconds=back))
+    await wait(hass, freezer, 900)
+    assert account.shown(RUNNING) == LOST
+    assert told_as_lost(hass) == [RUNNING]
+    assert len(account.marks) <= 2
+
+
 @pytest.mark.parametrize("lost", ["before", "after"])
 async def test_with_the_clock_put_back_nobody_waits_until_it_is_that_late_again(
     hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer, lost: str

@@ -465,7 +465,9 @@ class LossWatch:
         if mark is None:
             return False
         last = self._last.get(entity_id)
-        if last is not None and last.stamp <= mark.at:
+        if last is not None and not mark.at < last.stamp <= dt_util.utcnow().timestamp():
+            # From before the mark - or, by a clock that has been put back since,
+            # from a time that is still to come: that says nothing of now.
             return True
         # It may have been let go of, by a full buffer. Of a meter that is all there
         # is to go by: what one says is not kept in _last. Nor is it from one run to
@@ -598,6 +600,9 @@ class LossWatch:
             if entity_id in self._left and newest is not None and self._goes_on(entity_id, newest):
                 newest = None
             self._last.setdefault(entity_id, newest)
+            if newest is not None:
+                # By a clock that was ahead it may come after the mark, in the end.
+                self.stands.taken(entity_id, newest.stamp, newest.value)
         self.look()
 
     def _goes_on(self, entity_id: str, newest: LastReading) -> bool:
@@ -620,5 +625,10 @@ class LossWatch:
         stands = self.stands.at(entity_id, dt_util.utcnow().timestamp())
         newest = max(math.floor(last.stamp), stands[0] if stands else 0)
         at = max(math.ceil(begins), newest + 1)
+        before = self._marked.get(entity_id)
+        if before is not None and not before.over:
+            # Of the same loss, and from before the last reading: the clock had been
+            # put back. This one says it all.
+            self._forwarder.forget_marks(lambda waiting: waiting is before)
         mark = self._marked[entity_id] = Mark(entity_id, at, last.value, last.unit)
         self._forwarder.mark_lost(mark)
