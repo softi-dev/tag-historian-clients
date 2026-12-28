@@ -5,9 +5,8 @@ frontend picks the reader's language and fills in the numbers. A few pieces
 cannot be one string, because how many there are or which of them applies is
 only known here: the counted categories on the Choose screen ("18 energy and
 power, 9 on/off states"), what the review screens say of the power sensors,
-how long until the daily allowance resets, and the line that quotes what Tag
-Historian answered. Those are put together in Python and handed over as a
-placeholder, so Python needs the words.
+and the line that quotes what Tag Historian answered. Those are put together
+in Python and handed over as a placeholder, so Python needs the words.
 
 They live under ``common`` in the same translation files, read through Home
 Assistant's own translation cache, which falls back to English key by key and

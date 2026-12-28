@@ -53,6 +53,7 @@ Home Assistant, whose old entity's years can be kept under the new one.
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 import voluptuous as vol
@@ -65,6 +66,7 @@ from homeassistant.helpers.selector import (
     EntitySelector,
     EntitySelectorConfig,
 )
+from homeassistant.util import dt as dt_util
 
 from .api import LineageOutcome
 from .const import (
@@ -89,7 +91,7 @@ from .renames import (
     renamed_placeholders,
     send_as,
 )
-from .words import Words, async_load_words, words
+from .words import async_load_words, words
 
 # Issue ids are per config entry: two Tag Historian accounts on one Home
 # Assistant must be able to be over quota independently.
@@ -160,29 +162,21 @@ def async_raise_tag_quota_issue(
     )
 
 
-def describe_wait(words: Words, seconds: float) -> str:
-    """Render a Retry-After as something a person can act on.
+def time_of_day(seconds: float) -> str:
+    """The time where Home Assistant is when the allowance starts over, in so many seconds: "01:00".
 
-    The words are common.wait_* in translations/ (words.py): the card's own
-    sentence is a translation the frontend fills in, and this is the one part
-    of it that is chosen here.
+    The card stands for hours. "In about 10 hours" was right when it was
+    raised and wrong an hour later.
 
-    The previous rendering was ``max(1, round(seconds / 3600))`` hours, which
-    could not produce an answer shorter than an hour however short the wait
-    actually was. That mattered because this card was also being raised for
-    the write-buffer 429, whose Retry-After is five seconds plus jitter: a
-    seven-second hiccup rendered as "resets in about 1 hour". The 429s are
-    separated now (see api._classify_429), and this function is the other half
-    of it - a real quota reset can also be four minutes away, near midnight.
+    It starts over at midnight, UTC, so it is the one nearest to what the answer
+    says. That answer is a moment old by now. And after a power cut the clock may
+    be hours off when it comes, and be put right a minute later: the card would
+    name a wrong time until then. In UTC first: the clocks may go forward or back
+    before that midnight.
     """
-    if seconds < 60:
-        return words.say("wait_under_a_minute")
-
-    minutes = round(seconds / 60)
-    if minutes < 60:
-        return words.counted("wait_minutes", minutes)
-
-    return words.counted("wait_hours", round(seconds / 3600))
+    noon = dt_util.utcnow() + timedelta(seconds=seconds, hours=12)
+    midnight = noon.replace(hour=0, minute=0, second=0, microsecond=0)
+    return f"{dt_util.as_local(midnight):%H:%M}"
 
 
 @callback
@@ -204,7 +198,7 @@ def async_raise_daily_quota_issue(
         is_persistent=False,
         severity=ir.IssueSeverity.WARNING,
         translation_key=ISSUE_DAILY_QUOTA,
-        translation_placeholders={"when": describe_wait(words(hass), retry_after)},
+        translation_placeholders={"time": time_of_day(retry_after)},
         learn_more_url=PRICING_URL,
     )
 
@@ -292,10 +286,36 @@ def async_clear_not_reached_issue(hass: HomeAssistant, entry: ConfigEntry) -> No
 
 
 @callback
-def async_clear_write_issues(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """A clean write means none of the four problems is still true."""
+def async_clear_daily_quota_issue(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """The time it names has come, or there is room before that.
+
+    One that somebody has chosen to ignore is not shown, and stays until a
+    reading is taken: Home Assistant forgets with the card that it is ignored,
+    and the next refusal would bring it back.
+    """
+    issue = ir.async_get(hass).async_get_issue(DOMAIN, issue_id(entry, ISSUE_DAILY_QUOTA))
+    if issue is not None and issue.dismissed_version is None:
+        ir.async_delete_issue(hass, DOMAIN, issue.issue_id)
+
+
+@callback
+def async_clear_unavailable_issue(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """It has answered with something else than that it is too busy."""
+    ir.async_delete_issue(hass, DOMAIN, issue_id(entry, ISSUE_SERVICE_UNAVAILABLE))
+
+
+@callback
+def async_clear_write_issues(
+    hass: HomeAssistant, entry: ConfigEntry, *, tags: bool = True
+) -> None:
+    """A clean write means none of the four problems is still true.
+
+    Without ``tags`` the one about them stays: a write that is taken in part
+    disproves the other three, which all say that nothing is.
+    """
     for kind in _WRITE_ISSUES:
-        ir.async_delete_issue(hass, DOMAIN, issue_id(entry, kind))
+        if tags or kind != ISSUE_TAG_QUOTA:
+            ir.async_delete_issue(hass, DOMAIN, issue_id(entry, kind))
 
 
 @callback

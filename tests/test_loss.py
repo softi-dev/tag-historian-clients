@@ -1801,6 +1801,7 @@ async def test_it_goes_again_when_it_is_time_and_nobody_is_told_that_all_is_as_i
             raise answer
 
     account.before_a_mark = no
+    account.spent = isinstance(answer, TagHistorianAllowanceError)
     gone = await lose(hass, RUNNING)
     await wait(hass, freezer, 303)
     assert len(tried) == 1

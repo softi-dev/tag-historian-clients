@@ -78,7 +78,7 @@ from custom_components.tag_historian.const import (
 from custom_components.tag_historian.forwarder import INFLIGHT_WAIT_SECONDS
 from custom_components.tag_historian.importer import NO_STATISTICS_SENTENCE
 
-from .conftest import STUB_ACCOUNT, STUB_QUOTA, make_client, words_in
+from .conftest import STUB_ACCOUNT, STUB_QUOTA, make_client
 
 TRANSLATIONS = json.loads(
     (
@@ -187,41 +187,49 @@ async def test_a_back_pressure_429_never_produces_quota_wording(
     )
 
 
-async def test_the_daily_quota_card_can_say_minutes(
-    hass: HomeAssistant, entry
+async def test_the_daily_quota_card_says_when_and_is_right_for_as_long_as_it_stands(
+    hass: HomeAssistant, entry, freezer
 ) -> None:
-    """``max(1, round(seconds / 3600))`` could not produce an honest answer.
-
-    A real daily quota does reset in four minutes if it is 23:56 UTC, and the
-    card said "about 1 hour" for that too. The floor was there so a missing
-    header did not render "0 hours"; it also made every short wait a lie.
-    """
-    repairs.async_raise_daily_quota_issue(hass, entry, 240)
+    """Not how long it is: "in about 10 hours" is what the card said nine hours later, too."""
+    await hass.config.async_set_time_zone("Europe/Stockholm")
+    freezer.move_to("2026-12-28T14:12:07+00:00")
+    repairs.async_raise_daily_quota_issue(hass, entry, 35273)
 
     issue = ir.async_get(hass).async_get_issue(
         DOMAIN, repairs.issue_id(entry, ISSUE_DAILY_QUOTA)
     )
     text = render_issue(issue)
 
-    assert "in about 4 minutes" in text
-    assert "hour" not in text
+    assert "until the limit resets at 01:00." in text
+    assert "hours" not in text
 
 
 @pytest.mark.parametrize(
-    ("seconds", "expected"),
+    ("zone", "now", "seconds", "expected"),
     [
-        (0, "in less than a minute"),
-        (7, "in less than a minute"),
-        (59, "in less than a minute"),
-        (60, "in about a minute"),
-        (240, "in about 4 minutes"),
-        (3540, "in about 59 minutes"),
-        (3600, "in about an hour"),
-        (28800, "in about 8 hours"),
+        ("Europe/Stockholm", "2026-12-28T14:12:07", 35273, "01:00"),
+        ("Europe/Stockholm", "2026-06-28T14:12:07", 35273, "02:00"),
+        ("America/New_York", "2026-12-28T14:12:07", 35273, "19:00"),
+        ("Asia/Kolkata", "2026-12-28T14:12:07", 35273, "05:30"),
+        ("UTC", "2026-12-28T23:59:59", 1, "00:00"),
+        # The answer is some seconds old, or the clock some seconds off.
+        ("UTC", "2026-12-28T14:12:22", 35273, "00:00"),
+        ("UTC", "2026-12-28T14:11:52", 35273, "00:00"),
+        # Or hours, after a power cut, until it is put right a minute later.
+        ("Europe/Stockholm", "2026-12-28T17:00:00", 4 * 3600, "01:00"),
+        ("Europe/Stockholm", "2026-12-28T23:00:00", 4 * 3600, "01:00"),
+        # The clocks go forward, and back, before the day starts over.
+        ("America/New_York", "2026-03-08T01:30:00", 81000, "20:00"),
+        ("America/New_York", "2026-03-08T01:29:50", 81000, "20:00"),
+        ("America/New_York", "2026-11-01T01:30:00", 81000, "19:00"),
     ],
 )
-def test_the_wait_is_described_as_what_it_is(seconds, expected) -> None:
-    assert repairs.describe_wait(words_in("en"), seconds) == expected
+async def test_the_day_starts_over_at_midnight_utc_as_the_clock_on_the_wall_has_it(
+    hass: HomeAssistant, freezer, zone: str, now: str, seconds: int, expected: str
+) -> None:
+    await hass.config.async_set_time_zone(zone)
+    freezer.move_to(f"{now}+00:00")
+    assert repairs.time_of_day(seconds) == expected
 
 
 async def test_the_daily_quota_card_is_still_raised_for_the_real_thing(

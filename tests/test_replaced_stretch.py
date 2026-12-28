@@ -329,7 +329,7 @@ async def test_a_stretch_older_than_the_recorder_keeps_is_read_as_far_as_it_goes
     await answer_yes(hass, entry, old, new)
     await wait(hass, freezer, 5)
 
-    assert server.values(NEW_TAG) == [100.0, 101.0, 4.0], "what the recorder still has"
+    assert server.values(NEW_TAG) == [100.0, 101.0, 4.0, 5.0], "what the recorder still has"
     stats = async_get_stats(hass, entry.entry_id)
     assert stats.gaps_not_read == 1, "and what it has let go of is a gap not read back"
     assert "the recorder keeps 10 days" in caplog.text
@@ -349,7 +349,7 @@ async def test_a_stretch_within_what_the_recorder_keeps_counts_nothing(
     await answer_yes(hass, entry, old, new)
     await wait(hass, freezer, 5)
 
-    assert server.values(NEW_TAG) == [100.0, 101.0, 3.0]
+    assert server.values(NEW_TAG) == [100.0, 101.0, 3.0, 4.0]
     nothing_dropped(hass, entry)
 
 
@@ -570,7 +570,7 @@ async def test_what_such_a_start_had_not_read_back_by_the_answer_is_counted(
     await wait(hass, freezer, 3601)
     await wait(hass, freezer, 5)
 
-    assert server.values(NEW_TAG) == [100.0, 101.0, 102.0, 103.0]
+    assert server.values(NEW_TAG) == [100.0, 101.0, 102.0, 103.0, 3.0]
     assert async_get_stats(hass, entry.entry_id).gaps_not_read == 1, "104 and 105: counted"
     assert f"{old} was replaced by {new} before everything" in caplog.text
 

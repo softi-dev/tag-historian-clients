@@ -73,7 +73,7 @@ class TagHistorianBusyError(TagHistorianConnectionError):
 
 
 class TagHistorianAllowanceError(TagHistorianConnectionError):
-    """A 402 for a day's reading allowance that is used up: it passes at midnight, UTC.
+    """A 402 for a day's reading allowance that is used up: until midnight, UTC, or a larger plan.
 
     What line protocol is told with a 429 and a ``Retry-After``
     (:data:`WriteOutcome.DAILY_QUOTA`), a request with JSON is told with this,
@@ -463,6 +463,11 @@ class QuotaSnapshot:
     def tags_available(self) -> int:
         """Tag slots still free on this account, never below zero."""
         return max(0, self.tag_limit - self.current_tag_count)
+
+    @property
+    def readings_left_today(self) -> int:
+        """Readings the account may still send before midnight, UTC. Never below zero."""
+        return max(0, self.measurements_per_day_limit - self.measurements_today)
 
 
 # GET /api/alerts/unusual/now (unusual.py): the most one call asks for, which

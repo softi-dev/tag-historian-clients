@@ -60,9 +60,11 @@ class QuotaCoordinator(DataUpdateCoordinator[QuotaSnapshot]):
             always_update=False,
         )
         self._client = client
-        # Called with every failure to read it: a coordinator's listeners hear
-        # of the first of several only.
+        # Called with every failure to read it, and with every answer: a
+        # coordinator's listeners hear of the first of several failures only,
+        # and of an answer only where it differs from the last one.
         self.on_failure: Callable[[TagHistorianError], None] | None = None
+        self.on_answer: Callable[[QuotaSnapshot], None] | None = None
 
     async def _async_update_data(self) -> QuotaSnapshot:
         try:
@@ -82,4 +84,6 @@ class QuotaCoordinator(DataUpdateCoordinator[QuotaSnapshot]):
                 self.on_failure(err)
             raise UpdateFailed(f"Could not read quota: {err}") from err
         self.update_interval = timedelta(minutes=QUOTA_UPDATE_INTERVAL_MINUTES)
+        if self.on_answer is not None:
+            self.on_answer(quota)
         return quota

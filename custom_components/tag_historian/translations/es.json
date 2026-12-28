@@ -181,7 +181,7 @@
     },
     "daily_quota_exceeded": {
       "title": "Límite diario de mediciones de Tag Historian alcanzado",
-      "description": "Tu cuenta ha gastado su cupo de mediciones de hoy, así que Tag Historian rechaza datos nuevos hasta que el límite se reinicie, que será {when}. Las mediciones se retienen hasta entonces, también durante un reinicio. Si la espera es larga, las más antiguas se descartan y pueden perderse. Las que se retienen cuentan para el cupo del día siguiente.\n\nDos salidas: sube el intervalo mínimo en las opciones de esta integración para que se envíen menos mediciones, o pasa a un plan con un cupo mayor y después recarga esta integración."
+      "description": "Tu cuenta ha gastado su cupo de mediciones de hoy, así que Tag Historian rechaza datos nuevos hasta que el límite se reinicie (hora local: {time}). Las mediciones se retienen hasta entonces, también durante un reinicio, pero diez mil como máximo: si hay más en espera, las más antiguas de ellas se descartan y, por lo general, se pierden. Las que se retienen cuentan para el cupo del día en que se envían.\n\nPara que no vuelva a pasar, envía menos mediciones (en Configurar, dentro de esta integración, sube «Segundos mínimos entre mediciones» o desmarca algunas entidades) o pasa a un plan con un cupo mayor. Con un cupo mayor, las mediciones se vuelven a enviar en un cuarto de hora, más o menos."
     },
     "write_forbidden": {
       "title": "Tag Historian no acepta datos de esta cuenta",
@@ -189,11 +189,11 @@
     },
     "service_unavailable": {
       "title": "Tag Historian no ha estado aceptando datos",
-      "description": "Las escrituras llevan {minutes} minutos fallando: Tag Historian responde que no puede aceptarlas ahora mismo, porque está demasiado ocupado o porque de momento no puede comprobar la clave de esta integración. No ha cambiado nada en tu cuenta ni en la clave. Las mediciones se retienen, también durante un reinicio, y se enviarán cuando las acepte de nuevo; si esto se alarga, las más antiguas se sueltan y se vuelven a leer después del recorder de Home Assistant. No tienes que hacer nada."
+      "description": "Las escrituras llevan {minutes} minutos fallando: Tag Historian responde que no puede aceptarlas ahora mismo, porque está demasiado ocupado o porque de momento no puede comprobar la clave de esta integración. No ha cambiado nada en tu cuenta ni en la clave. Las mediciones se retienen, también durante un reinicio, y se enviarán cuando las acepte de nuevo; si esto se alarga, las más antiguas se sueltan y después se vuelven a leer del recorder de Home Assistant, en el caso de las entidades que registra. No tienes que hacer nada."
     },
     "not_reached": {
       "title": "Todavía no se ha podido contactar con Tag Historian",
-      "description": "Nada ha respondido en {host} en los {minutes} minutos desde que se inició esta integración. Las mediciones se retienen, también durante un reinicio, y se enviarán en cuanto haya conexión; si esto se alarga, las más antiguas se sueltan y se vuelven a leer después del recorder de Home Assistant, en el caso de las entidades que registra. Comprueba que Home Assistant tiene conexión a internet, que nada la bloquea y que la dirección es correcta."
+      "description": "Nada ha respondido en {host} en los {minutes} minutos desde que se inició esta integración. Las mediciones se retienen, también durante un reinicio, y se enviarán en cuanto haya conexión; si esto se alarga, las más antiguas se sueltan y después se vuelven a leer del recorder de Home Assistant, en el caso de las entidades que registra. Comprueba que Home Assistant tiene conexión a internet, que nada la bloquea y que la dirección es correcta."
     },
     "entity_renamed": {
       "title": "{old} se renombró a {new} en Home Assistant",
@@ -447,11 +447,6 @@
     "power_clause_one": ", y una cada {seconds} segundos para {count} sensor de potencia,",
     "power_clause_other": ", y una cada {seconds} segundos para cada uno de los {count} sensores de potencia,",
     "fast_power_note": "«Enviar los sensores de potencia más a menudo» no cabe en tu plan. A {seconds} segundos, estos sensores podrían enviar hasta {readings_per_day} mediciones al día; tu plan permite {daily_limit}. Si lo envías así, la casilla se guarda sin marcar y cada entidad, también los sensores de potencia, se envía como mucho una vez cada {min_interval} segundos. Para usarla, desmarca algunas entidades en Configurar y vuelve a marcar la casilla.",
-    "wait_under_a_minute": "en menos de un minuto",
-    "wait_minutes_one": "dentro de un minuto, más o menos",
-    "wait_minutes_other": "dentro de unos {count} minutos",
-    "wait_hours_one": "dentro de una hora, más o menos",
-    "wait_hours_other": "dentro de unas {count} horas",
     "refusal_said": "Al preguntarle, Tag Historian respondió: {refusal}",
     "no_reason_given": "no dio ningún motivo",
     "refused_tags_unnamed": "(la API no dijo cuáles)",

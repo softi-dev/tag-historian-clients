@@ -181,7 +181,7 @@
     },
     "daily_quota_exceeded": {
       "title": "Limite diário de leituras do Tag Historian atingido",
-      "description": "A sua conta usou a cota de leituras de hoje, então o Tag Historian está recusando dados novos até o limite ser zerado, o que acontece {when}. As leituras ficam retidas até lá, inclusive durante um reinício. Se a espera for longa, as mais antigas são descartadas e podem se perder. As que ficam retidas contam na cota do dia seguinte.\n\nDuas saídas: aumente o intervalo mínimo nas opções desta integração para enviar menos leituras, ou mude para um plano com uma cota maior e depois recarregue esta integração."
+      "description": "A sua conta usou a cota de leituras de hoje, então o Tag Historian está recusando dados novos até o limite ser renovado (horário local: {time}). As leituras ficam retidas até lá, inclusive durante um reinício, mas no máximo dez mil: se houver mais em espera, as mais antigas delas são descartadas e, em geral, se perdem. As que ficam retidas contam na cota do dia em que são enviadas.\n\nPara evitar que isso se repita, envie menos leituras (em Configurar, nesta integração, aumente “Mínimo de segundos entre leituras” ou desmarque algumas entidades) ou mude para um plano com uma cota maior. Com uma cota maior, o envio recomeça em cerca de quinze minutos."
     },
     "write_forbidden": {
       "title": "O Tag Historian não está aceitando dados desta conta",
@@ -189,7 +189,7 @@
     },
     "service_unavailable": {
       "title": "O Tag Historian não tem aceitado dados",
-      "description": "As gravações estão falhando há {minutes} minutos — o Tag Historian tem respondido que não consegue recebê-las agora: ele está ocupado demais, ou não consegue verificar a chave desta integração no momento. Nada mudou na sua conta nem na chave. As leituras estão sendo retidas, inclusive durante um reinício, e serão enviadas quando ele voltar a aceitá-las; se isso continuar, as mais antigas são soltas e lidas de volta do recorder do Home Assistant depois. Você não precisa fazer nada."
+      "description": "As gravações estão falhando há {minutes} minutos — o Tag Historian tem respondido que não consegue recebê-las agora: ele está ocupado demais, ou não consegue verificar a chave desta integração no momento. Nada mudou na sua conta nem na chave. As leituras estão sendo retidas, inclusive durante um reinício, e serão enviadas quando ele voltar a aceitá-las; se isso continuar, as mais antigas são soltas e lidas de volta do recorder do Home Assistant depois, no caso das entidades que ele registra. Você não precisa fazer nada."
     },
     "not_reached": {
       "title": "Ainda não foi possível contatar o Tag Historian",
@@ -447,11 +447,6 @@
     "power_clause_one": ", e uma a cada {seconds} segundos para {count} sensor de potência,",
     "power_clause_other": ", e uma a cada {seconds} segundos para cada um dos {count} sensores de potência,",
     "fast_power_note": "“Enviar sensores de potência com mais frequência” não cabe no seu plano. A {seconds} segundos, esses sensores poderiam enviar até {readings_per_day} leituras por dia; o seu plano permite {daily_limit}. Enviada assim, a caixa é salva desmarcada e cada entidade, sensores de potência também, é enviada no máximo uma vez a cada {min_interval} segundos. Para usá-la, desmarque algumas entidades em Configurar e marque a caixa de novo.",
-    "wait_under_a_minute": "em menos de um minuto",
-    "wait_minutes_one": "em cerca de um minuto",
-    "wait_minutes_other": "em cerca de {count} minutos",
-    "wait_hours_one": "em cerca de uma hora",
-    "wait_hours_other": "em cerca de {count} horas",
     "refusal_said": "Ao ser consultado, o Tag Historian respondeu: {refusal}",
     "no_reason_given": "nenhum motivo informado",
     "refused_tags_unnamed": "(a API não informou quais)",

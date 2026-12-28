@@ -551,7 +551,7 @@ async def test_what_was_read_back_of_the_old_entity_and_not_yet_taken_is_in_the_
     await wait(hass, freezer, 2)
 
     assert server.tags == {NEW_TAG}
-    assert server.values(NEW_TAG) == [100.0, 101.0, 102.0, 103.0, 4.0], "every reading once"
+    assert server.values(NEW_TAG) == [100.0, 101.0, 102.0, 103.0, 3.0, 4.0], "every reading once"
     assert server.sent_under(102.0) == [NEW_TAG]
     nothing_dropped(hass, entry)
 
@@ -586,7 +586,7 @@ async def test_what_was_not_read_back_of_the_old_entity_at_the_answer_is_counted
     await wait(hass, freezer, 2)
 
     assert server.tags == {NEW_TAG}
-    assert server.values(NEW_TAG) == [100.0, 101.0, 102.0, 103.0, 4.0]
+    assert server.values(NEW_TAG) == [100.0, 101.0, 102.0, 103.0, 3.0, 4.0]
     stats = async_get_stats(hass, entry.entry_id)
     assert stats.gaps_not_read == 1, "104 and 105 were never read: counted, not silent"
     assert f"{old} was replaced by {new} before everything" in caplog.text
@@ -609,7 +609,7 @@ async def test_an_answer_with_nothing_of_the_old_entity_left_to_read_counts_noth
     await report(hass, freezer, new, 4)
     await wait(hass, freezer, 2)
 
-    assert server.values(NEW_TAG) == [100.0, 101.0, 4.0]
+    assert server.values(NEW_TAG) == [100.0, 101.0, 3.0, 4.0]
     assert async_get_stats(hass, entry.entry_id).gaps_not_read == 0
     nothing_dropped(hass, entry)
 
