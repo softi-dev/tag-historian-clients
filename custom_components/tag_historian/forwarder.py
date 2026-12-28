@@ -452,8 +452,8 @@ class ForwarderStats:
     restored: int = 0
     last_error: str = ""
     refused_tags: list[str] = field(default_factory=list)
-    # Which entities produced the states above, so the diagnostic sensor can
-    # name them. Bounded: this is a hint on an attribute, not a log.
+    # Which entities produced the states above: each is logged once, and the
+    # diagnostic sensor names the first of them (MAX_UNSTORABLE_NAMES).
     unstorable_entities: list[str] = field(default_factory=list)
     # How many times an account with a production line was told that this Home
     # Assistant is there, and why it is not when it would be time for it
@@ -2007,8 +2007,7 @@ class StateForwarder:
         self.stats.dropped_not_numeric += 1
         self._save_within(WATERMARK_SAVE_SECONDS)
         if entity_id not in self.stats.unstorable_entities:
-            if len(self.stats.unstorable_entities) < MAX_UNSTORABLE_NAMES:
-                self.stats.unstorable_entities.append(entity_id)
+            self.stats.unstorable_entities.append(entity_id)
             domain = entity_id.partition(".")[0]
             if is_boolean_domain(domain):
                 LOGGER.warning(

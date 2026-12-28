@@ -32,7 +32,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .api import QuotaSnapshot
 from .const import DOMAIN, SIGNAL_IMPORT_UPDATED
 from .coordinator import QuotaCoordinator
-from .forwarder import ForwarderStats
+from .forwarder import MAX_UNSTORABLE_NAMES, ForwarderStats
 from .importer import STATUSES
 
 if TYPE_CHECKING:
@@ -229,7 +229,7 @@ class DeliverySensor(SensorEntity):
             # entities_storing_nothing beside dropped_not_a_number=0 - the
             # names had arrived after the number was written, in a state
             # object that is supposed to be one consistent moment.
-            "entities_storing_nothing": list(stats.unstorable_entities),
+            "entities_storing_nothing": stats.unstorable_entities[:MAX_UNSTORABLE_NAMES],
             "refused_tags": list(stats.refused_tags),
             "last_error": stats.last_error,
             # Not losses: readings read back from the recorder to fill a gap,

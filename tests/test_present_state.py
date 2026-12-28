@@ -438,6 +438,26 @@ async def test_a_state_that_is_a_word_is_named_at_once_and_not_once_more_at_ever
     assert account.stored == []
 
 
+async def test_nor_are_those_the_sensor_has_no_room_to_name(
+    hass: HomeAssistant, account: Account, chosen, freezer, caplog
+) -> None:
+    """It names ten of them. The others are not new at every reload for that."""
+    freezer.move_to(T0)
+    modes = [f"sensor.mode_{number}" for number in range(forwarder_module.MAX_UNSTORABLE_NAMES + 3)]
+    for mode in modes:
+        stood(hass, mode, "eco", timedelta(days=1))
+    made = await chosen(*modes)
+
+    for _ in range(3):
+        assert await hass.config_entries.async_reload(made.entry_id)
+        await hass.async_block_till_done()
+    assert async_get_stats(hass, made.entry_id).dropped_not_numeric == len(modes)
+    said = [record for record in caplog.records if "is storing nothing for" in record.getMessage()]
+    assert len(said) == len(modes)
+    named = hass.states.get("sensor.tag_historian_readings_sent").attributes["entities_storing_nothing"]
+    assert named == modes[: forwarder_module.MAX_UNSTORABLE_NAMES]
+
+
 # --------------------------------------------------------------------------
 # Once, whatever happens
 # --------------------------------------------------------------------------
