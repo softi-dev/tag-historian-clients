@@ -53,6 +53,7 @@ Home Assistant, whose old entity's years can be kept under the new one.
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 import voluptuous as vol
@@ -65,6 +66,7 @@ from homeassistant.helpers.selector import (
     EntitySelector,
     EntitySelectorConfig,
 )
+from homeassistant.util import dt as dt_util
 
 from .api import LineageOutcome
 from .const import (
@@ -89,7 +91,7 @@ from .renames import (
     renamed_placeholders,
     send_as,
 )
-from .words import Words, async_load_words, words
+from .words import async_load_words, words
 
 # Issue ids are per config entry: two Tag Historian accounts on one Home
 # Assistant must be able to be over quota independently.
@@ -160,29 +162,19 @@ def async_raise_tag_quota_issue(
     )
 
 
-def describe_wait(words: Words, seconds: float) -> str:
-    """Render a Retry-After as something a person can act on.
+def time_of_day(seconds: float) -> str:
+    """The time it is in so many seconds, where Home Assistant is: "01:00".
 
-    The words are common.wait_* in translations/ (words.py): the card's own
-    sentence is a translation the frontend fills in, and this is the one part
-    of it that is chosen here.
+    The card stands for hours. "In about 10 hours" was right when it was
+    raised and wrong an hour later.
 
-    The previous rendering was ``max(1, round(seconds / 3600))`` hours, which
-    could not produce an answer shorter than an hour however short the wait
-    actually was. That mattered because this card was also being raised for
-    the write-buffer 429, whose Retry-After is five seconds plus jitter: a
-    seven-second hiccup rendered as "resets in about 1 hour". The 429s are
-    separated now (see api._classify_429), and this function is the other half
-    of it - a real quota reset can also be four minutes away, near midnight.
+    To the nearest minute. The answer that says how long is a moment old by
+    now, and rounds up itself: the day that starts over at 01:00 would
+    otherwise do so at 01:00 one time and at 00:59 another. And added up in
+    UTC: the clocks may go forward or back before then.
     """
-    if seconds < 60:
-        return words.say("wait_under_a_minute")
-
-    minutes = round(seconds / 60)
-    if minutes < 60:
-        return words.counted("wait_minutes", minutes)
-
-    return words.counted("wait_hours", round(seconds / 3600))
+    at = dt_util.as_local(dt_util.utcnow() + timedelta(seconds=seconds + 30))
+    return f"{at:%H:%M}"
 
 
 @callback
@@ -204,7 +196,7 @@ def async_raise_daily_quota_issue(
         is_persistent=False,
         severity=ir.IssueSeverity.WARNING,
         translation_key=ISSUE_DAILY_QUOTA,
-        translation_placeholders={"when": describe_wait(words(hass), retry_after)},
+        translation_placeholders={"time": time_of_day(retry_after)},
         learn_more_url=PRICING_URL,
     )
 

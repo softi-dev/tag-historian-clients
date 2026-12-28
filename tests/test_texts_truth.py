@@ -6,17 +6,27 @@ Each test has a sentence as somebody reads it, and holds what is sent against it
 # ruff: noqa: F811
 from __future__ import annotations
 
+import dataclasses
 import json
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import issue_registry as ir
 
 from custom_components.tag_historian import forwarder as forwarder_module
 from custom_components.tag_historian import repairs
-from custom_components.tag_historian.api import WriteOutcome, WriteResult
+from custom_components.tag_historian.api import (
+    TagHistorianAllowanceError,
+    WriteOutcome,
+    WriteResult,
+)
+from custom_components.tag_historian.const import DOMAIN, ISSUE_DAILY_QUOTA
 
+from .conftest import STUB_QUOTA, make_client
+from .test_init import CLIENT_PATH, make_entry
 from .test_loss import lose, wait
 from .test_no_loss import Server, drain, missed, put
 from .test_persistence import (  # noqa: F401 - the fixtures are used by name
@@ -244,24 +254,88 @@ async def test_what_is_dropped_while_the_allowance_is_spent_may_be_lost(
         assert words in said["issues"]["daily_quota_exceeded"]["description"], language
 
 
-async def test_a_larger_allowance_is_used_once_the_integration_is_loaded_again(
-    hass: HomeAssistant, started, recorder, freezer
+STARTS_AGAIN = {
+    "de": "innerhalb von etwa einer Viertelstunde wieder gesendet",
+    "en": "sending starts again within about a quarter of an hour",
+    "es": "se vuelven a enviar en un cuarto de hora, más o menos",
+    "fr": "l\u2019envoi reprend au bout d\u2019un quart d\u2019heure environ",
+    "pt": "o envio recomeça em cerca de quinze minutos",
+    "pt-BR": "o envio recomeça em cerca de quinze minutos",
+    "sv": "börjar mätvärdena skickas igen inom ungefär en kvart",
+}
+
+
+async def test_with_a_larger_allowance_sending_starts_again_within_a_quarter_of_an_hour(
+    hass: HomeAssistant, freezer
 ) -> None:
-    """ "or move to a plan with a larger allowance, and then reload this integration" """
+    """ "With a larger allowance, sending starts again within about a quarter of an hour": the card.
+
+    Until 2026.17.0 it waited until midnight, and until 2026.18.0b1 the card said to
+    reload the integration. The entry as it is set up, with its own look at the plan.
+    """
     freezer.move_to(T0)
-    server = Spent()
-    forwarder = await started(server)
-    await put(hass, recorder, freezer, POWER, 10)
-    await drain(hass, freezer, 3)
-    server.spent = True
-    await put(hass, recorder, freezer, POWER, 11)
-    await drain(hass, freezer, 3)
-    server.spent = False
-    await drain(hass, freezer, 20)
-    assert server.values() == [10], "it waits as long as it was told to"
-    await forwarder.async_shutdown()
-    await started(server)
-    await drain(hass, freezer, 3)
-    await put(hass, recorder, freezer, POWER, 12)
-    await drain(hass, freezer, 3)
-    assert server.values() == [10, 11, 12]
+    limit = STUB_QUOTA.measurements_per_day_limit
+    client = make_client(quota=dataclasses.replace(STUB_QUOTA, measurements_today=limit))
+    refused = WriteResult(WriteOutcome.DAILY_QUOTA, retry_after=36000, message="spent")
+    client.async_write.return_value = refused
+    entry = make_entry(hass, [POWER], min_interval=0)
+    issues, card = ir.async_get(hass), (DOMAIN, repairs.issue_id(entry, ISSUE_DAILY_QUOTA))
+    with patch(CLIENT_PATH, return_value=client):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        hass.states.async_set(POWER, "10")
+        await wait(hass, freezer, 5)
+        assert client.async_write.await_count == 1
+        await wait(hass, freezer, 3 * 3600)
+        assert client.async_write.await_count == 1, "it does not hammer a closed door"
+        assert client.async_get_quota.await_count >= 12, "but looks every quarter of an hour"
+        assert issues.async_get_issue(*card) is not None
+
+        # A larger plan. Where readings are taken it is not known at once: refused once more.
+        client.async_get_quota.return_value = dataclasses.replace(
+            STUB_QUOTA, measurements_today=limit, measurements_per_day_limit=limit + 1000
+        )
+        await wait(hass, freezer, 15 * 60 + 30)
+        assert client.async_write.await_count == 2
+        assert issues.async_get_issue(*card) is not None
+
+        # The next look shows the very same numbers.
+        client.async_write.return_value = WriteResult(WriteOutcome.OK)
+        await wait(hass, freezer, 15 * 60 + 30)
+        assert client.async_write.await_count == 3
+        assert client.async_write.await_args.args == client.async_write.await_args_list[0].args
+        assert issues.async_get_issue(*card) is None
+
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+    texts = Path(repairs.__file__).parent / "translations"
+    assert {path.stem for path in texts.glob("*.json")} == set(STARTS_AGAIN)
+    for language, words in STARTS_AGAIN.items():
+        said = json.loads((texts / f"{language}.json").read_text(encoding="utf-8"))
+        assert words in said["issues"]["daily_quota_exceeded"]["description"], language
+
+
+async def test_a_mark_that_waits_for_the_allowance_goes_as_soon_as_there_is_room(
+    hass: HomeAssistant, account: Account, chosen, freezer
+) -> None:
+    """A mark goes in front of the readings, and waits for the allowance as they do."""
+    freezer.move_to(T0)
+    account.line = {DOOR}
+    stood(hass, DOOR, "off", timedelta(minutes=5))
+    entry = await chosen(DOOR)
+    await wait(hass, freezer, 60)
+    spent = True
+
+    async def no_room(_readings) -> None:
+        if spent:
+            raise TagHistorianAllowanceError("spent")
+
+    account.before_a_mark = no_room
+    lost = await lose(hass, DOOR)
+    await wait(hass, freezer, 320)
+    assert account.marks == []
+    spent = False
+    entry.runtime_data.forwarder.async_quota_read(STUB_QUOTA)
+    await wait(hass, freezer, 5)
+    assert [at for _, _, at in account.marks] == [lost]

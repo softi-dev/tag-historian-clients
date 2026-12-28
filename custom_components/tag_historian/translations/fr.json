@@ -181,7 +181,7 @@
     },
     "daily_quota_exceeded": {
       "title": "Limite quotidienne de mesures de Tag Historian atteinte",
-      "description": "Votre compte a utilisé son quota de mesures pour aujourd’hui : Tag Historian refuse donc les nouvelles données jusqu’à la remise à zéro de la limite, qui aura lieu {when}. Les mesures sont retenues jusque-là, y compris pendant un redémarrage. Si l’attente est longue, les plus anciennes sont abandonnées et peuvent être perdues. Celles qui sont retenues comptent dans le quota du lendemain.\n\nDeux issues : augmentez l’intervalle minimal dans les options de cette intégration pour envoyer moins de mesures, ou passez à une formule au quota plus élevé, puis rechargez cette intégration."
+      "description": "Votre compte a utilisé son quota de mesures pour aujourd’hui : Tag Historian refuse donc les nouvelles données jusqu’à la remise à zéro de la limite, à {time}. Les mesures sont retenues jusque-là, y compris pendant un redémarrage. Si l’attente est longue, les plus anciennes sont abandonnées et peuvent être perdues. Celles qui sont retenues comptent dans le quota du jour où elles sont envoyées.\n\nDeux façons d’éviter que cela se reproduise : augmentez l’intervalle minimal dans les options de cette intégration pour envoyer moins de mesures, ou passez à une formule au quota plus élevé. Avec un quota plus élevé, l’envoi reprend au bout d’un quart d’heure environ."
     },
     "write_forbidden": {
       "title": "Tag Historian n’accepte pas les données de ce compte",
@@ -447,11 +447,6 @@
     "power_clause_one": ", et d’une toutes les {seconds} secondes pour {count} capteur de puissance,",
     "power_clause_other": ", et d’une toutes les {seconds} secondes pour chacun des {count} capteurs de puissance,",
     "fast_power_note": "« Envoyer les capteurs de puissance plus souvent » ne tient pas dans votre formule. À {seconds} secondes, ces capteurs pourraient envoyer jusqu’à {readings_per_day} mesures par jour ; votre formule en autorise {daily_limit}. Validée telle quelle, la case est enregistrée décochée et chaque entité, capteurs de puissance compris, est envoyée au plus une fois toutes les {min_interval} secondes. Pour l’utiliser, décochez quelques entités sous Configurer, puis cochez de nouveau la case.",
-    "wait_under_a_minute": "dans moins d’une minute",
-    "wait_minutes_one": "dans une minute environ",
-    "wait_minutes_other": "dans {count} minutes environ",
-    "wait_hours_one": "dans une heure environ",
-    "wait_hours_other": "dans {count} heures environ",
     "refusal_said": "Interrogé, Tag Historian a répondu : {refusal}",
     "no_reason_given": "aucune raison donnée",
     "refused_tags_unnamed": "(l’API ne les a pas nommés)",

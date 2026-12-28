@@ -181,7 +181,7 @@
     },
     "daily_quota_exceeded": {
       "title": "Tag Historian daily reading limit reached",
-      "description": "Your account has used its reading allowance for today, so Tag Historian is refusing new data until the limit resets, which is {when}. Readings are held until then, through a restart too. If the wait is long, the oldest are dropped and may be lost. The ones that are held count against the next day's allowance.\n\nTwo ways out: raise the minimum interval in this integration's options so fewer readings are sent, or move to a plan with a larger allowance, and then reload this integration."
+      "description": "Your account has used its reading allowance for today, so Tag Historian is refusing new data until the limit resets at {time}. Readings are held until then, through a restart too. If the wait is long, the oldest are dropped and may be lost. The ones that are held count against the allowance of the day they are sent.\n\nTwo ways to keep this from happening again: raise the minimum interval in this integration's options so that fewer readings are sent, or move to a plan with a larger allowance. With a larger allowance, sending starts again within about a quarter of an hour."
     },
     "write_forbidden": {
       "title": "Tag Historian is not accepting data from this account",
@@ -447,11 +447,6 @@
     "power_clause_one": ", and one every {seconds} seconds for the {count} power sensor,",
     "power_clause_other": ", and one every {seconds} seconds for each of the {count} power sensors,",
     "fast_power_note": "\"Send power sensors more often\" does not fit your plan. At {seconds} seconds these sensors could send up to {readings_per_day} readings a day; your plan allows {daily_limit}. Submitted as it is, the box is saved unticked and every entity, power sensors too, is sent at most once every {min_interval} seconds. To use it, untick some entities under Configure and tick the box again.",
-    "wait_under_a_minute": "in less than a minute",
-    "wait_minutes_one": "in about a minute",
-    "wait_minutes_other": "in about {count} minutes",
-    "wait_hours_one": "in about an hour",
-    "wait_hours_other": "in about {count} hours",
     "refusal_said": "Tag Historian said, when asked: {refusal}",
     "no_reason_given": "no reason given",
     "refused_tags_unnamed": "(the API did not name them)",

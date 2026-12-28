@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import dataclasses
 from datetime import timedelta
 
 import pytest
@@ -36,6 +38,8 @@ from custom_components.tag_historian.forwarder import (
     StateForwarder,
 )
 from custom_components.tag_historian.repairs import issue_id
+
+from .conftest import STUB_QUOTA
 
 WATCHED = ["sensor.house_power", "sensor.outdoor_temperature"]
 WRITE_URL = "https://api.taghistorian.com/api/v2/write?precision=s"
@@ -314,6 +318,115 @@ async def test_429_backs_off_for_the_retry_after_duration(
         ir.async_get(hass).async_get_issue(DOMAIN, issue_id(entry, ISSUE_DAILY_QUOTA))
         is None
     )
+
+
+# The batch that spent it was taken whole, so the count is past the limit.
+FULL = dataclasses.replace(
+    STUB_QUOTA, measurements_today=STUB_QUOTA.measurements_per_day_limit + 57
+)
+LARGER = dataclasses.replace(FULL, measurements_per_day_limit=2 * FULL.measurements_today)
+
+
+@pytest.mark.parametrize(
+    ("answer", "ends"),
+    [
+        (WriteResult(WriteOutcome.DAILY_QUOTA, retry_after=36000, message="daily quota"), True),
+        (WriteResult(WriteOutcome.BACK_PRESSURE, retry_after=600, message="busy"), False),
+        (WriteResult(WriteOutcome.UNAVAILABLE, retry_after=600, message="saturated"), False),
+        (TagHistorianConnectionError("no route"), False),
+        (TagHistorianAuthError("no"), False),
+    ],
+    ids=["allowance", "back pressure", "unavailable", "no connection", "key refused"],
+)
+async def test_room_in_the_allowance_ends_the_wait_for_it_and_no_other_wait(
+    hass: HomeAssistant, entry, make_forwarder, answer, ends: bool
+) -> None:
+    """Who moves to a larger plan is not to wait for midnight. Every other wait is for something else."""
+    client = StubClient(answer)
+    forwarder = make_forwarder(hass, entry, client)
+    hass.states.async_set("sensor.house_power", "1500")
+    await hass.async_block_till_done()
+    await _tick(hass, 2)
+    assert len(client.bodies) == 1
+
+    forwarder.async_quota_read(FULL)
+    await _tick(hass, 5)
+    assert len(client.bodies) == 1, "the allowance is as spent as it was"
+
+    forwarder.async_quota_read(LARGER)
+    await _tick(hass, 5)
+    assert len(client.bodies) == (2 if ends else 1)
+    if ends:
+        assert client.bodies[1] == client.bodies[0], "the reading that was held"
+        assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id(entry, ISSUE_DAILY_QUOTA)) is None
+
+
+async def test_refused_all_the_same_it_is_tried_once_for_each_look_at_the_allowance(
+    hass: HomeAssistant, entry, make_forwarder
+) -> None:
+    """The plan can be a minute newer where it is read than where readings are taken."""
+    spent = WriteResult(WriteOutcome.DAILY_QUOTA, retry_after=36000, message="daily quota")
+    client = StubClient(spent, spent, spent)
+    forwarder = make_forwarder(hass, entry, client)
+    hass.states.async_set("sensor.house_power", "1500")
+    await hass.async_block_till_done()
+    await _tick(hass, 2)
+    for tries in (2, 3, 4):
+        forwarder.async_quota_read(LARGER)
+        await _tick(hass, 5)
+        assert len(client.bodies) == tries
+        await _tick(hass, 800)
+        assert len(client.bodies) == tries, "and no more until the next look"
+    assert forwarder.stats.queued == 0
+
+
+async def test_a_look_at_the_allowance_leaves_a_batch_alone_that_is_on_its_way(
+    hass: HomeAssistant, entry, make_forwarder
+) -> None:
+    """A stop waits for that very request. It is not to wait for another one that does nothing."""
+    answer = asyncio.Event()
+
+    class Slow(StubClient):
+        async def async_write(self, body: str):
+            result = await super().async_write(body)
+            if len(self.bodies) > 1:
+                await answer.wait()
+            return result
+
+    client = Slow(WriteResult(WriteOutcome.DAILY_QUOTA, retry_after=36000, message="daily quota"))
+    forwarder = make_forwarder(hass, entry, client)
+    hass.states.async_set("sensor.house_power", "1500")
+    await hass.async_block_till_done()
+    await _tick(hass, 2)
+    forwarder.async_quota_read(LARGER)
+    await asyncio.sleep(0)
+    on_its_way = forwarder._flush_task
+    assert len(client.bodies) == 2
+    hass.states.async_set("sensor.outdoor_temperature", "3")
+    await asyncio.sleep(0)
+    forwarder.async_quota_read(LARGER)
+    await asyncio.sleep(0)
+    assert forwarder._flush_task is on_its_way
+    answer.set()
+    await hass.async_block_till_done()
+    await _tick(hass, 2)
+    assert forwarder.stats.queued == 0
+    assert len(client.bodies) == 3
+
+
+async def test_a_look_at_the_allowance_after_the_stop_sends_nothing(
+    hass: HomeAssistant, entry, make_forwarder
+) -> None:
+    client = StubClient(WriteResult(WriteOutcome.DAILY_QUOTA, retry_after=36000, message="spent"))
+    forwarder = make_forwarder(hass, entry, client)
+    hass.states.async_set("sensor.house_power", "1500")
+    await hass.async_block_till_done()
+    await _tick(hass, 2)
+    await forwarder.async_shutdown()
+    tries = len(client.bodies)
+    forwarder.async_quota_read(LARGER)
+    await _tick(hass, 5)
+    assert len(client.bodies) == tries
 
 
 async def test_503_requeues_and_stays_quiet_until_it_persists(

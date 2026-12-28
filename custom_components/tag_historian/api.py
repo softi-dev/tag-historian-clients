@@ -464,6 +464,11 @@ class QuotaSnapshot:
         """Tag slots still free on this account, never below zero."""
         return max(0, self.tag_limit - self.current_tag_count)
 
+    @property
+    def readings_left_today(self) -> int:
+        """Readings the account may still send before midnight, UTC. Never below zero."""
+        return max(0, self.measurements_per_day_limit - self.measurements_today)
+
 
 # GET /api/alerts/unusual/now (unusual.py): the most one call asks for, which
 # is the most the endpoint gives, and where asking for more pages stops.

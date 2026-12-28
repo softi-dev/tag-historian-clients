@@ -118,6 +118,7 @@ from .api import (
     AliveAnswer,
     LastReading,
     LostReading,
+    QuotaSnapshot,
     TagHistorianAllowanceError,
     TagHistorianAnsweredError,
     TagHistorianAuthError,
@@ -4220,6 +4221,23 @@ class StateForwarder:
         self._unsub_timer = async_call_later(
             self.hass, max(1.0, seconds), self._on_resume
         )
+
+    @callback
+    def async_quota_read(self, quota: QuotaSnapshot) -> None:
+        """What the account has used of today's allowance, as the quota poll has just read it.
+
+        A spent allowance is waited out until midnight (UTC), as Tag Historian
+        asks. That is up to a day, and who moves to a larger plan meanwhile has
+        room at once. So the wait is over as soon as the account has any.
+
+        Called with every poll, not only when a number has changed. The plan
+        may be a minute newer here than where readings are taken: the reading
+        sent now is then refused once more, and the next poll, a quarter of an
+        hour later, shows the very same numbers.
+        """
+        if self._over_allowance and self._paused and quota.readings_left_today:
+            self._cancel_timer()
+            self._on_resume(None)
 
     @callback
     def _on_resume(self, _now: object) -> None:

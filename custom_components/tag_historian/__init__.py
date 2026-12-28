@@ -422,6 +422,8 @@ async def _async_set_up_the_rest(
             forwarder.async_room()
 
     entry.async_on_unload(coordinator.async_add_listener(_room_for_tags))
+    # A larger plan again, for the readings a spent allowance holds back.
+    coordinator.on_answer = forwarder.async_quota_read
 
     # That this Home Assistant is there while nothing changes, so that a
     # production line that stands still is not taken for one that has lost its

@@ -30,7 +30,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.tag_historian import repairs
 from custom_components.tag_historian.config_flow import power_clause
-from custom_components.tag_historian.const import DOMAIN, ISSUE_DAILY_QUOTA, ISSUE_TAG_QUOTA
+from custom_components.tag_historian.const import DOMAIN, ISSUE_TAG_QUOTA
 from custom_components.tag_historian.importer import STATUSES
 from custom_components.tag_historian.selection import CATEGORIES, EntityFacts, propose
 from custom_components.tag_historian.words import CATEGORY, async_load_words
@@ -275,47 +275,37 @@ HOUSE = [
 
 
 @pytest.mark.parametrize(
-    ("language", "counted", "one_sensor", "an_hour", "minutes"),
+    ("language", "counted", "one_sensor"),
     [
         (
             "sv",
             "1 energi och effekt, 1 temperatur och luftfuktighet, 1 på/av-tillstånd",
             ", och ett per 2 sekunder för 1 effektsensor,",
-            "om ungefär en timme",
-            "om ungefär 4 minuter",
         ),
         (
             "de",
             "1 Energie und Leistung, 1 Temperatur und Luftfeuchtigkeit, 1 Ein/Aus-Zustände",
             ", und einem alle 2 Sekunden für 1 Leistungssensor,",
-            "in etwa einer Stunde",
-            "in etwa 4 Minuten",
         ),
         (
             "es",
             "1 de energía y potencia, 1 de temperatura y humedad, 1 estados de encendido/apagado",
             ", y una cada 2 segundos para 1 sensor de potencia,",
-            "dentro de una hora, más o menos",
-            "dentro de unos 4 minutos",
         ),
         (
             "fr",
             "1 énergie et puissance, 1 température et humidité, 1 états marche/arrêt",
             ", et d\u2019une toutes les 2 secondes pour 1 capteur de puissance,",
-            "dans une heure environ",
-            "dans 4 minutes environ",
         ),
         (
             "pt-BR",
             "1 de energia e potência, 1 de temperatura e umidade, 1 estados de ligado/desligado",
             ", e uma a cada 2 segundos para 1 sensor de potência,",
-            "em cerca de uma hora",
-            "em cerca de 4 minutos",
         ),
     ],
 )
 def test_the_pieces_python_builds_read_as_that_language(
-    language: str, counted: str, one_sensor: str, an_hour: str, minutes: str
+    language: str, counted: str, one_sensor: str
 ) -> None:
     said = words_in(language)
 
@@ -323,21 +313,15 @@ def test_the_pieces_python_builds_read_as_that_language(
     assert power_clause(said, 1, asked=True) == one_sensor
     assert "3" in power_clause(said, 3, asked=True)
     assert power_clause(said, 0, asked=True).startswith(" (")
-    assert repairs.describe_wait(said, 7) == said.say("wait_under_a_minute")
-    assert repairs.describe_wait(said, 60) == said.say("wait_minutes_one")
-    assert repairs.describe_wait(said, 240) == minutes
-    assert repairs.describe_wait(said, 3600) == an_hour
-    assert "8" in repairs.describe_wait(said, 28800)
 
 
 def test_french_and_portuguese_count_nothing_as_one() -> None:
     """ "0 heure", "0 hora": their singular covers zero, where the others' does not."""
-    for language in ("fr", "pt", "pt-BR"):
-        said = words_in(language)
-        assert said.counted("wait_hours", 0) == said.say("wait_hours_one")
-    for language in ("en", "sv", "de", "es"):
-        said = words_in(language)
-        assert said.counted("wait_hours", 0) == said.say("wait_hours_other", count=0)
+    for form, languages in (("one", ("fr", "pt", "pt-BR")), ("other", ("en", "sv", "de", "es"))):
+        for language in languages:
+            said = words_in(language)
+            none = said.say(f"power_clause_{form}", count=0, seconds=2)
+            assert said.counted("power_clause", 0, seconds=2) == none
 
 
 async def test_home_assistant_serves_the_words_in_the_language_it_is_set_to(
@@ -348,12 +332,12 @@ async def test_home_assistant_serves_the_words_in_the_language_it_is_set_to(
     assert (await async_load_words(hass)).say("no_reason_given") == "ingen orsak angavs"
 
     # A repair card raised where nothing can be awaited finds them loaded.
-    repairs.async_raise_daily_quota_issue(hass, entry, 240)
-    issue = ir.async_get(hass).async_get_issue(DOMAIN, repairs.issue_id(entry, ISSUE_DAILY_QUOTA))
-    assert issue.translation_placeholders == {"when": "om ungefär 4 minuter"}
+    repairs.async_raise_tag_quota_issue(hass, entry, [], 60)
+    issue = ir.async_get(hass).async_get_issue(DOMAIN, repairs.issue_id(entry, ISSUE_TAG_QUOTA))
+    assert issue.translation_placeholders["refused_tags"] == "(API:et namngav dem inte)"
 
     hass.config.language = "pt-BR"
-    assert (await async_load_words(hass)).say("wait_minutes_other", count=4) == "em cerca de 4 minutos"
+    assert (await async_load_words(hass)).say("no_reason_given") == "nenhum motivo informado"
 
 
 async def test_a_card_for_tags_the_api_did_not_name_says_so_in_that_language(
@@ -375,7 +359,7 @@ async def test_setting_up_an_entry_loads_the_words_a_card_needs(hass: HomeAssist
     """Nothing here asks for the words: setting the entry up has to have.
 
     A card is raised from a callback, where the file cannot be read; without
-    the words loaded its sentence would end "which is .".
+    the words loaded its sentence would have a hole in it.
     """
     hass.config.language = "sv"
     entry = make_entry(hass, ["sensor.house_power"])
@@ -383,11 +367,9 @@ async def test_setting_up_an_entry_loads_the_words_a_card_needs(hass: HomeAssist
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 
-        repairs.async_raise_daily_quota_issue(hass, entry, 240)
-        issue = ir.async_get(hass).async_get_issue(
-            DOMAIN, repairs.issue_id(entry, ISSUE_DAILY_QUOTA)
-        )
-        assert issue.translation_placeholders == {"when": "om ungefär 4 minuter"}
+        repairs.async_raise_tag_quota_issue(hass, entry, [], 60)
+        issue = ir.async_get(hass).async_get_issue(DOMAIN, repairs.issue_id(entry, ISSUE_TAG_QUOTA))
+        assert issue.translation_placeholders["refused_tags"] == "(API:et namngav dem inte)"
 
         assert await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()
@@ -397,7 +379,9 @@ async def test_a_language_the_integration_does_not_speak_gets_english(hass: Home
     hass.config.language = "nl"
     said = await async_load_words(hass)
     assert said.say("no_reason_given") == "no reason given"
-    assert said.counted("wait_minutes", 4) == "in about 4 minutes"
+    assert said.counted("power_clause", 4, seconds=2) == (
+        ", and one every 2 seconds for each of the 4 power sensors,"
+    )
 
 
 async def test_home_assistant_keeps_every_translated_string(hass: HomeAssistant) -> None:

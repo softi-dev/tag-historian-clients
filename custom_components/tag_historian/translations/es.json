@@ -181,7 +181,7 @@
     },
     "daily_quota_exceeded": {
       "title": "Límite diario de mediciones de Tag Historian alcanzado",
-      "description": "Tu cuenta ha gastado su cupo de mediciones de hoy, así que Tag Historian rechaza datos nuevos hasta que el límite se reinicie, que será {when}. Las mediciones se retienen hasta entonces, también durante un reinicio. Si la espera es larga, las más antiguas se descartan y pueden perderse. Las que se retienen cuentan para el cupo del día siguiente.\n\nDos salidas: sube el intervalo mínimo en las opciones de esta integración para que se envíen menos mediciones, o pasa a un plan con un cupo mayor y después recarga esta integración."
+      "description": "Tu cuenta ha gastado su cupo de mediciones de hoy, así que Tag Historian rechaza datos nuevos hasta que el límite se reinicie ({time} h). Las mediciones se retienen hasta entonces, también durante un reinicio. Si la espera es larga, las más antiguas se descartan y pueden perderse. Las que se retienen cuentan para el cupo del día en que se envían.\n\nHay dos formas de que no vuelva a pasar: sube el intervalo mínimo en las opciones de esta integración para que se envíen menos mediciones, o pasa a un plan con un cupo mayor. Con un cupo mayor, las mediciones se vuelven a enviar en un cuarto de hora, más o menos."
     },
     "write_forbidden": {
       "title": "Tag Historian no acepta datos de esta cuenta",
@@ -447,11 +447,6 @@
     "power_clause_one": ", y una cada {seconds} segundos para {count} sensor de potencia,",
     "power_clause_other": ", y una cada {seconds} segundos para cada uno de los {count} sensores de potencia,",
     "fast_power_note": "«Enviar los sensores de potencia más a menudo» no cabe en tu plan. A {seconds} segundos, estos sensores podrían enviar hasta {readings_per_day} mediciones al día; tu plan permite {daily_limit}. Si lo envías así, la casilla se guarda sin marcar y cada entidad, también los sensores de potencia, se envía como mucho una vez cada {min_interval} segundos. Para usarla, desmarca algunas entidades en Configurar y vuelve a marcar la casilla.",
-    "wait_under_a_minute": "en menos de un minuto",
-    "wait_minutes_one": "dentro de un minuto, más o menos",
-    "wait_minutes_other": "dentro de unos {count} minutos",
-    "wait_hours_one": "dentro de una hora, más o menos",
-    "wait_hours_other": "dentro de unas {count} horas",
     "refusal_said": "Al preguntarle, Tag Historian respondió: {refusal}",
     "no_reason_given": "no dio ningún motivo",
     "refused_tags_unnamed": "(la API no dijo cuáles)",
