@@ -2893,8 +2893,14 @@ class StateForwarder:
         return {entity_id for entity_id in self._entity_ids if self._target(entity_id) in targets}
 
     def is_newer(self, entity_id: str, stamp: float) -> bool:
-        """Whether a state of then is newer than all that Tag Historian has of the entity."""
-        return math.floor(stamp) > self._acked.get(self._name_of(entity_id), -math.inf)
+        """Whether a state of then is newer than all that Tag Historian has of the entity.
+
+        One that was refused is, though it was answered for. Not where something with a
+        later time was too: a clock was ahead, and the tag stands at that.
+        """
+        name = self._name_of(entity_id)
+        answered = self._acked.get(name, -math.inf)
+        return math.floor(stamp) > answered or (name in self._left_behind and stamp >= answered)
 
     def was_ahead(self, entity_id: str, stamp: float) -> bool:
         """Whether its reading of then was refused for being ahead of Tag Historian's clock."""

@@ -636,22 +636,54 @@ async def test_a_reload_does_not_ask_again_whether_the_clock_is_right(
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("reloaded", [False, True], ids=["goes on", "reloaded"])
+@pytest.mark.parametrize("reloaded", ["not at all", "before", "after"])
 async def test_a_line_goes_by_one_whose_reading_was_refused_before(
-    hass: HomeAssistant, account: Account, seen_open, recorder, freezer, reloaded: bool
+    hass: HomeAssistant, account: Account, seen_open, recorder, freezer, reloaded: str
 ) -> None:
-    """The account is let in again, and nothing else changes: its tag stands at the older state."""
+    """The account is let in again, and nothing else changes: its tag stands at the older state.
+
+    It is told with the time it was shut, not with the time it is told.
+    """
+    if reloaded == "before":
+        assert await hass.config_entries.async_reload(seen_open.entry_id)
+        await pass_time(hass, freezer, 5)
     closed(account, FORBIDDEN)
-    await goes_shut(hass, recorder)
-    for _ in range(3):
+    at = await goes_shut(hass, recorder)
+    for _ in range(30):
         await pass_time(hass, freezer, 20)
     account.before = None
     account.line = {DOOR}
-    if reloaded:
+    if reloaded == "after":
         assert await hass.config_entries.async_reload(seen_open.entry_id)
     for _ in range(31):
         await pass_time(hass, freezer, 60)
-    assert [value for value, _ in of(account, DOOR)] == [1.0, 0.0]
+    assert of(account, DOOR)[1:] == [(0.0, at)]
+
+
+async def test_a_line_goes_by_one_a_clock_that_was_a_little_ahead_had_stamped(
+    hass: HomeAssistant, account: Account, seen_open, recorder, freezer
+) -> None:
+    """Five minutes ahead is taken, and its tag stands at that. What is told behind it does not show."""
+    ahead = timedelta(minutes=5)
+    freezer.tick(ahead)
+    for state in ("off", "on"):
+        hass.states.async_set(DOOR, state)
+        recorder.record(DOOR, state, dt_util.utcnow())
+        await hass.async_block_till_done()
+        await pass_time(hass, freezer, 20)
+    freezer.move_to(dt_util.utcnow() - ahead)
+    await later(hass, ahead.total_seconds() + 61)
+    assert [value for value, _ in of(account, DOOR)] == [1.0, 0.0, 1.0]
+    closed(account, FORBIDDEN)
+    await goes_shut(hass, recorder)
+    for _ in range(30):
+        await pass_time(hass, freezer, 20)
+    account.before = None
+    account.line = {DOOR}
+    assert await hass.config_entries.async_reload(seen_open.entry_id)
+    for _ in range(31):
+        await pass_time(hass, freezer, 60)
+    assert account.shown(DOOR) == 0.0 and len(of(account, DOOR)) == 4
 
 
 # --------------------------------------------------------------------------
