@@ -211,6 +211,11 @@ def _answered_wait(retry_after: int) -> float:
 SETTLE_ATTEMPTS = 5
 SETTLE_REFUSED_SECONDS = 60 * 60
 
+# How long after the wait it asked for Tag Historian may say once more that it
+# takes nothing for that to be one and the same time of it. A try that is not
+# answered is made again within a minute, or two while the last write is in doubt.
+UNAVAILABLE_AGAIN_SECONDS = 10 * 60
+
 # How long after a write whose answer never came "I do not have it" is asked
 # about again rather than believed: a gateway may still be holding the request,
 # and hand it over after the question.
@@ -294,6 +299,10 @@ INFLIGHT_WAIT_SECONDS = 5
 # Home Assistant's clock to have been put back. Less is a reading that waited
 # a moment to be handled.
 CLOCK_PUT_BACK_SECONDS = 60
+
+# How far ahead that clock is, at the least, when Tag Historian refuses what it
+# stamps.
+CLOCK_AHEAD_SECONDS = 10 * 60
 
 # How many entity ids the "nothing storable here" hint keeps. It is an
 # attribute on a diagnostic sensor, meant to name the offender, not to be a
@@ -574,9 +583,10 @@ class StateForwarder:
         self._no_room: set[str] = set()
         # And those that gave a reading up for a reason that passes, with the
         # time of the last one: the full buffer let go of it (:meth:`_let_go`),
-        # or the account was refused. Until something as new has been answered
-        # for: the state they are in goes when readings are taken again
-        # (:meth:`_catch_up`).
+        # it was refused for the account or the clock, there was nothing but
+        # errors for a day, or nobody can say whether it was stored. Until
+        # something as new has been answered for: the state they are in goes
+        # when readings are taken again (:meth:`_catch_up`).
         self._left_behind: dict[str, float] = {}
         # Per entity, the first and the last timestamp of each run of readings
         # refused for being ahead of the clock. NOT the watermark: that would
@@ -630,6 +640,7 @@ class StateForwarder:
         # evicting) meanwhile; only sending is held.
         self._paused = False
         self._unavailable_since: datetime | None = None
+        self._unavailable_until = 0.0
         self._unsub_stop: CALLBACK_TYPE | None = None
         # When this forwarder started listening: where the gap of an entity
         # nothing has been acknowledged for begins.
@@ -900,7 +911,8 @@ class StateForwarder:
             self._segments.append(len(restored))
         while len(self._queue) > MAX_QUEUE_LENGTH:
             # A batch that was on the wire is saved on top of a full buffer.
-            self._pop_oldest()
+            item = self._pop_oldest()
+            self._left_behind[item.entity_id] = item.timestamp
             self.stats.dropped_overflow += 1
         while self._segments and self._segments[0] == 0:
             self._segments.popleft()
@@ -1548,7 +1560,8 @@ class StateForwarder:
         is the first to move, and which outlives a reload and a restart. So it
         goes once - and not at all where something of the entity is held
         already, or has been answered for in an earlier run: then the gap since
-        is read back from the recorder, the present state with it. So is what a
+        is read back from the recorder, the present state with it. (Where there
+        is no recorder, a state newer than that goes here.) So is what a
         replaced entity's successor measured until it was sent (``but``,
         :meth:`succeed`). And where Tag Historian is to be asked first what it
         has, as after a crash, this waits for the answer.
@@ -1580,7 +1593,8 @@ class StateForwarder:
             if entity_id in held or entity_id in self._trailing or entity_id in but:
                 continue
             answered = entity_id in self._acked and entity_id not in self._no_room
-            if answered and not self._has_other_key:
+            only_newer = answered and not self._has_other_key
+            if only_newer and history.recorder_ready(self.hass):
                 continue
             state = self._present_state(entity_id)
             if state is None:
@@ -1592,7 +1606,9 @@ class StateForwarder:
                     self._count_unstorable(entity_id, state.state)
                 continue
             begins = max(
-                self._since.get(entity_id, never), self._doubtful_until.get(entity_id, never)
+                self._since.get(entity_id, never),
+                self._doubtful_until.get(entity_id, never),
+                self._acked[entity_id] if only_newer else never,
             )
             if state.last_updated.timestamp() <= begins:
                 continue
@@ -1602,29 +1618,46 @@ class StateForwarder:
         self._has_other_key = False
 
     @callback
-    def _catch_up(self) -> None:
+    def _catch_up(self, *, by_itself: bool = False) -> None:
         """Of each entity whose newest reading was given up: the state it is in, now that readings are taken.
 
         What the full buffer lets go of while the day's allowance is spent is not
-        read back (:meth:`_forfeit`), nor is it ever where the recorder leaves the
-        entity out; and what an account sends while it is refused is not kept.
-        Nothing more is said of a state that stays. So a door that was shut in
-        the afternoon, and had ten thousand newer readings behind it by midnight,
-        stood open in Tag Historian until somebody opened it again.
+        read back (:meth:`_forfeit`), and neither is what was let go of or refused
+        for another reason that passes (``_left_behind``). Nothing more is said of
+        a state that stays. So a door that was shut in the afternoon, and had ten
+        thousand newer readings behind it by midnight, stood open in Tag Historian
+        until somebody opened it again.
 
         Its state goes with its own time, and once: when it has been answered
         for, whatever the answer was, the entity is not left behind any more. Not
         where something of it is held or being read back, which ends with that
         state. And only while the buffer has room, or it would let go of others
         for it: there is more after the next batch.
+
+        One refused for a clock that was ahead has a time that has not been, and
+        its state goes with the time it is. When that is far from the time it was
+        refused with: the clock has been put right then, or it is asked again only
+        now and then whether it is.
+
+        ``by_itself``: not behind a write that was taken, but every quarter of an
+        hour, for a house in which nothing else is sent after that. One a
+        production line goes by is tried without that (stands.py).
         """
         if not self._left_behind:
             return
+        now = dt_util.utcnow()
         held = {item.entity_id for item in [*self._queue, *self._backfill, *(self._inflight or [])]}
         for entity_id in self._entity_ids:
             if entity_id not in self._left_behind or entity_id in self._unread:
                 continue
             if entity_id in held or entity_id in self._trailing:
+                continue
+            if by_itself and self.loss.is_wanted(entity_id):
+                continue
+            from_then = abs(now.timestamp() - self._left_behind[entity_id])
+            if from_then < CLOCK_AHEAD_SECONDS and self._was_ahead(
+                entity_id, self._left_behind[entity_id]
+            ):
                 continue
             if len(self._queue) >= MAX_QUEUE_LENGTH:
                 return
@@ -1632,6 +1665,10 @@ class StateForwarder:
             value = None if state is None else state_to_value(state.state, state.domain)
             if state is None or value is None:
                 continue
+            at = state.last_updated.timestamp()
+            if at > now.timestamp() or self._was_ahead(entity_id, at):
+                state = State(entity_id, state.state, state.attributes, last_updated=now)
+                self._last_sent.pop(entity_id, None)
             last = self._last_sent.get(entity_id)
             self._last_sent[entity_id] = max(state.last_updated, last or state.last_updated)
             self._enqueue(state, value)
@@ -2196,7 +2233,8 @@ class StateForwarder:
         deliver: the oldest of it still held - queued, read back and waiting,
         or on the wire - and, for an entity nothing has been acknowledged for
         yet, the moment this forwarder started listening, because its gap is
-        read back from there. An import that stored any of that too would
+        read back from there. For one that was left behind, it is the state it
+        is in, which is still to go. An import that stored any of that too would
         double it once the forwarder delivers it, since the live endpoint does
         not promise to recognise a copy - and Tag Historian cannot stop it, because to Tag
         Historian an entity that has never been delivered live has no live
@@ -2220,6 +2258,8 @@ class StateForwarder:
             candidates.append(held[0].last_updated.timestamp())
         if entity_id not in self._acked:
             candidates.append(self._since.get(entity_id, self._listening_since))
+        if entity_id in self._left_behind and (state := self._present_state(entity_id)):
+            candidates.append(state.last_updated.timestamp())
         return min(candidates, default=None)
 
     def _let_go(self, item: Queued) -> None:
@@ -2428,6 +2468,9 @@ class StateForwarder:
         held = self._same_second.pop(entity_id, (0.0, 0.0, set()))[2]
         self.stats.dropped_inflight += max(0, len(held) - 1)
         self._end_doubtful(entity_id)
+        state = self._present_state(entity_id)
+        if state is not None and self.is_newer(entity_id, state.last_updated.timestamp()):
+            self._left_behind.setdefault(entity_id, state.last_updated.timestamp())
         self._save_within(LOSS_SAVE_SECONDS)
 
     def _end_doubtful(self, entity_id: str) -> None:
@@ -2569,8 +2612,14 @@ class StateForwarder:
         a held reading included (:meth:`_hold_trailing`). One whose interval
         is not up yet when the gap has been read is handed to the live path,
         which sends it when it is - or drops it for a newer one.
+
+        Of an entity the recorder leaves out it has nothing, and the state that
+        one is in may be from the gap: a door that was shut while Home Assistant
+        restarted, or this integration was disabled. That is the last reading of
+        the gap, then, and all there is of it.
         """
         window = timedelta(hours=RECORDER_WINDOW_HOURS)
+        newest = start
         cursor = datetime.fromtimestamp(start, UTC)
         stop = datetime.fromtimestamp(end, UTC)
         # The minimum interval runs from the acknowledged reading - from when
@@ -2605,6 +2654,7 @@ class StateForwarder:
                 stamp = state.last_updated.timestamp()
                 if stamp <= start or stamp >= end or stamp < cursor.timestamp():
                     continue
+                newest = stamp
                 if self._was_ahead(entity_id, stamp):
                     continue
                 value = recorded_state_value(state.entity_id, state.state)
@@ -2616,6 +2666,10 @@ class StateForwarder:
                     return found
             cursor = window_end
             self._schedule_flush()
+
+        if (missed := self._not_recorded(entity_id, newest, end)) is not None:
+            for reading in pace.take(*missed):
+                found += await self._async_read_back(entity_id, *reading)
 
         if pace.last is not None and not self._closed:
             found += await self._async_read_back_last(
@@ -2630,6 +2684,21 @@ class StateForwarder:
                 entity_id,
             )
         return found
+
+    def _not_recorded(
+        self, entity_id: str, newest: float, end: float
+    ) -> tuple[State, float] | None:
+        """The state an entity is in, where it took it in a gap that ends then and it is not recorded.
+
+        ``newest``: the last the recorder has of it. By when the state changed:
+        of an attribute that did the recorder says nothing.
+        """
+        state = self._present_state(entity_id)
+        value = None if state is None else state_to_value(state.state, state.domain)
+        if state is None or value is None or newest >= state.last_changed.timestamp():
+            return None
+        at = state.last_updated.timestamp()
+        return None if at >= end or self._was_ahead(entity_id, at) else (state, value)
 
     async def _async_read_back_last(
         self,
@@ -3380,9 +3449,7 @@ class StateForwarder:
         """
         for index, item in enumerate(batch):
             stamp, entity_id = item.timestamp, item.entity_id
-            # Not one that was on its way while a newer one was given up.
-            if stamp >= self._left_behind.get(entity_id, math.inf):
-                del self._left_behind[entity_id]
+            self._made_up_for(entity_id, stamp)
             if index in ahead:
                 self._note_not_taken(item)
                 span = (stamp, stamp)
@@ -3407,6 +3474,14 @@ class StateForwarder:
             # Answered for: not on the wire any more, whatever is saved next.
             self._inflight = None
         self._save_within(WATERMARK_SAVE_SECONDS)
+
+    def _made_up_for(self, entity_id: str, stamp: float) -> None:
+        """A reading of then is answered for: if it is no older than the one given up, that is over.
+
+        It is older where it was on its way while a newer one was given up.
+        """
+        if stamp >= self._left_behind.get(entity_id, math.inf):
+            del self._left_behind[entity_id]
 
     def _remember_ahead(self, entity_id: str, span: tuple[float, float]) -> None:
         """Add a run of refused readings, joining the two nearest when there are too many.
@@ -3588,9 +3663,12 @@ class StateForwarder:
                 unknown[entity_id] = stamp
                 missing += count
             elif at is not None and int(stamp) <= at:
-                if int(stamp) <= self._acked.get(entity_id, float("-inf")):
+                if entity_id not in self._left_behind and int(stamp) <= self._acked.get(
+                    entity_id, float("-inf")
+                ):
                     # The second of one already acknowledged: that may be the
-                    # one Tag Historian's answer is about.
+                    # one Tag Historian's answer is about. (Where one was given
+                    # up, that is what the watermark stands at, and it is not.)
                     unknown[entity_id] = stamp
                     missing += count
                     continue
@@ -3649,6 +3727,7 @@ class StateForwarder:
         for entity_id, stamp in stored.items():
             if stamp > self._acked.get(entity_id, float("-inf")):
                 self._acked[entity_id] = stamp
+            self._made_up_for(entity_id, stamp)
             self.loss.taken(self._recorded_as(entity_id), stamp)
         for entity_id in self._entity_ids:
             at = (newest or {}).get(tag_name_for_entity(self._tag_of(entity_id)))
@@ -3661,6 +3740,7 @@ class StateForwarder:
         for entity_id, (stamp, _sent_as, _count) in doubt.items():
             if entity_id in unknown and stamp > self._acked.get(entity_id, float("-inf")):
                 self._acked[entity_id] = stamp
+                self._left_behind[entity_id] = stamp
         successors = set(self._joined)
         self._settle_joined(answers)
         if not recorder:
@@ -3740,12 +3820,10 @@ class StateForwarder:
             # Errors everywhere are one outage, whatever was asked.
             self._errors.error()
             limit = SETTLE_REFUSED_SECONDS if refused else SERVER_ERROR_GIVE_UP_SECONDS
-            now = dt_util.utcnow()
-            if self._unavailable_since is None:
-                self._unavailable_since = now
+            unavailable_for = self._unavailable_for(getattr(err, "retry_after", 0))
             if self._settle_errors.error() < limit:
                 self._repairs.async_maybe_raise_unavailable_issue(
-                    self.hass, self.entry, (now - self._unavailable_since).total_seconds()
+                    self.hass, self.entry, unavailable_for
                 )
                 return False
             # The write path does not count the same day once more.
@@ -3891,16 +3969,26 @@ class StateForwarder:
     def _left_alone(self, why: str, retry_after: int) -> None:
         """Tag Historian takes nothing for a while. Nobody is told, unless it lasts long enough to matter."""
         self.stats.last_error = why
-        now = dt_util.utcnow()
-        if self._unavailable_since is None:
-            self._unavailable_since = now
+        wait = _answered_wait(retry_after)
         self._repairs.async_maybe_raise_unavailable_issue(
-            self.hass,
-            self.entry,
-            (now - self._unavailable_since).total_seconds(),
+            self.hass, self.entry, self._unavailable_for(wait)
         )
         self._writes_failing()
-        self._pause(_answered_wait(retry_after))
+        self._pause(wait)
+
+    def _unavailable_for(self, wait: float = 0) -> float:
+        """For how many seconds it has been answering that it takes nothing, now that it does again.
+
+        ``wait``: how long it is left alone now. An answer that comes much later
+        than that says nothing of the time before it: the connection was away for
+        hours, or there was nothing to send. It is the first one, then.
+        """
+        now = dt_util.utcnow()
+        if self._unavailable_since is None or now.timestamp() > self._unavailable_until:
+            self._not_busy()
+            self._unavailable_since = now
+        self._unavailable_until = now.timestamp() + wait + UNAVAILABLE_AGAIN_SECONDS
+        return (now - self._unavailable_since).total_seconds()
 
     def _day_over(self) -> None:
         """The card of a spent allowance says until when. It goes when that time has come.
@@ -4046,7 +4134,6 @@ class StateForwarder:
             # queued: nothing about waiting changes an unconfirmed email
             # address, and holding readings for days would evict the ones that
             # arrive once it IS fixed. Then each entity gives its present state.
-            self._left_behind.update({item.entity_id: item.timestamp for item in batch})
             self.stats.dropped_quota += len(batch)
             self.stats.last_error = result.message
             self._not_busy()
@@ -4071,8 +4158,11 @@ class StateForwarder:
     def _note_not_taken(self, item: Queued, *, again: bool = True) -> None:
         """Tag Historian does not have this one, and is not sent it again: it is on another value.
 
-        ``again``: whether it may take the state the entity is in.
+        ``again``: whether it may take the state the entity is in. That goes
+        when readings are taken (:meth:`_catch_up`).
         """
+        if again:
+            self._left_behind[item.entity_id] = item.timestamp
         if (last := self._last_value.get(item.entity_id)) and last[0] == item.timestamp:
             # One held back by the interval that has the same value says something.
             del self._last_value[item.entity_id]
@@ -4116,8 +4206,7 @@ class StateForwarder:
         if self._errors_since is None:
             self._errors_since = now.timestamp()
             self._error_batch = len(batch)
-        if self._unavailable_since is None:
-            self._unavailable_since = now
+        unavailable_for = self._unavailable_for()
         self.stats.last_error = message
         probing = self._probing
         self._requeue(batch, in_doubt=not too_large)
@@ -4129,7 +4218,7 @@ class StateForwarder:
         if nothing_else_for >= SERVER_ERROR_GIVE_UP_SECONDS:
             count = min(self._error_batch, len(source))
             for _ in range(count):
-                self._refuse(source)
+                self._refuse(source, again=True)
             LOGGER.error(
                 "Tag Historian has answered every write with an error for %s hours; "
                 "%s readings are let go of",
@@ -4166,12 +4255,12 @@ class StateForwarder:
                         batch[0].entity_id,
                         self._error_tries,
                     )
-                    self._refuse(source)
+                    self._refuse(source, again=True)
                     self._suspect = None
                 elif not alone or self._error_tries >= SERVER_ERROR_TRIES * SERVER_ERROR_TRIES:
                     self._suspect = batch[0]
         self._repairs.async_maybe_raise_unavailable_issue(
-            self.hass, self.entry, (now - self._unavailable_since).total_seconds()
+            self.hass, self.entry, unavailable_for
         )
         # Quickly only while others are being taken in between.
         failing = now.timestamp() - (self._errors_since or now.timestamp())
@@ -4216,11 +4305,14 @@ class StateForwarder:
             else:
                 self._error_limit = min(2 * self._error_limit, MAX_POINTS_PER_REQUEST)
 
-    def _refuse(self, source: deque[Queued]) -> None:
-        """Let go of the reading at the front: Tag Historian cannot take it."""
+    def _refuse(self, source: deque[Queued], *, again: bool = False) -> None:
+        """Let go of the reading at the front: Tag Historian cannot take it.
+
+        ``again``: or it takes none, and may take the state the entity is in later.
+        """
         item = self._pop_oldest() if source is self._queue else source.popleft()
         self._acknowledge([item])
-        self._note_not_taken(item, again=False)
+        self._note_not_taken(item, again=again)
         self._doubt.pop(item.entity_id, None)
         self.stats.dropped_quota += 1
 
@@ -4333,6 +4425,8 @@ class StateForwarder:
             self._cancel_timer()
             self._spent_until = 0.0
             self._on_resume(None)
+        elif self._sending_ok and not (self._paused or self._stopping or self._closed):
+            self._catch_up(by_itself=True)
 
     @callback
     def _on_resume(self, _now: object) -> None:

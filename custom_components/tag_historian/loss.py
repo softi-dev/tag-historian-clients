@@ -160,7 +160,7 @@ class LossWatch:
         # has it as lost already.
         self._last: dict[str, LastReading | None] = {}
         # What the tags stand at, of those that have a state too.
-        self.stands = Standing(hass, forwarder, self._is_wanted)
+        self.stands = Standing(hass, forwarder, self.is_wanted)
         # Since when those are lost of which nothing can be said yet. They were
         # lost before this could hear of them, and are not in there: then Tag
         # Historian is asked what it has. Or Home Assistant has just started.
@@ -174,7 +174,8 @@ class LossWatch:
         self._unsub_timer: CALLBACK_TYPE | None = None
         self._stopped = False
 
-    def _is_wanted(self, entity_id: str) -> bool:
+    def is_wanted(self, entity_id: str) -> bool:
+        """Whether a production line goes by the tag of that entity."""
         return bool(self.tags) and self._forwarder.tag_of(entity_id) in self.tags
 
     # ------------------------------------------------------------------
@@ -264,7 +265,7 @@ class LossWatch:
             "last": [
                 [entity_id, last.stamp, last.value, last.unit]
                 for entity_id, last in self._last.items()
-                if last is not None and self._is_wanted(entity_id)
+                if last is not None and self.is_wanted(entity_id)
             ],
             "marked": rows(self._marked.values()),
             "marks": rows(waiting),
@@ -407,7 +408,7 @@ class LossWatch:
         Tag Historian has the tag, so something of it has been sent.
         """
         for entity_id in self._forwarder.entity_ids:
-            if self._last.get(entity_id) or not self._is_wanted(entity_id):
+            if self._last.get(entity_id) or not self.is_wanted(entity_id):
                 continue
             self._last.pop(entity_id, None)
             state = self.hass.states.get(entity_id)
@@ -539,7 +540,7 @@ class LossWatch:
 
     def _consider(self, entity_id: str, since: float, now: float) -> float | None:
         """Mark one that has been lost since then, if its time is up. When to look at it again, if at all."""
-        if not self._is_wanted(entity_id):
+        if not self.is_wanted(entity_id):
             return None
         if self.stands_lost(entity_id) and not self._marked[entity_id].over:
             return None

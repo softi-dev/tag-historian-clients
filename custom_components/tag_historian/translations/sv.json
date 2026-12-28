@@ -189,7 +189,7 @@
     },
     "service_unavailable": {
       "title": "Tag Historian har inte tagit emot data",
-      "description": "Skrivningarna har misslyckats i {minutes} minuter – Tag Historian har svarat att det inte kan ta emot dem just nu: det är för upptaget, eller så kan det för tillfället inte kontrollera integrationens nyckel. Ingenting har ändrats med ditt konto eller nyckeln. Mätvärdena hålls kvar, även över en omstart, och skickas när de tas emot igen; om det drar ut på tiden släpps de äldsta och läses tillbaka från Home Assistants recorder efteråt. Du behöver inte göra något."
+      "description": "Skrivningarna har misslyckats i {minutes} minuter – Tag Historian har svarat att det inte kan ta emot dem just nu: det är för upptaget, eller så kan det för tillfället inte kontrollera integrationens nyckel. Ingenting har ändrats med ditt konto eller nyckeln. Mätvärdena hålls kvar, även över en omstart, och skickas när de tas emot igen; om det drar ut på tiden släpps de äldsta och läses tillbaka från Home Assistants recorder efteråt, för de entiteter den sparar. Du behöver inte göra något."
     },
     "not_reached": {
       "title": "Tag Historian har inte gått att nå än",

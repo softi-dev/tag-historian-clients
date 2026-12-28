@@ -1253,7 +1253,7 @@ async def test_one_that_is_away_then_says_so_itself_when_it_is_back(
 async def test_what_is_refused_of_it_is_not_sent_over_and_over(
     hass: HomeAssistant, account: Account, shut, freezer
 ) -> None:
-    """A batch taken in part is a batch taken, and would ask for it again."""
+    """A batch taken in part is a batch taken, and would ask for it again. Now and then it does, no more."""
     await shut()
     tried: list[str] = []
 
@@ -1266,10 +1266,11 @@ async def test_what_is_refused_of_it_is_not_sent_over_and_over(
     account.before = not_the_door
     for _ in range(5):
         await pass_time(hass, freezer, 900)
-    for value in range(20, 30):
+    for value in range(20, 80):
         hass.states.async_set(POWER, str(value))
+        await hass.async_block_till_done()
         await pass_time(hass, freezer, 20)
-    assert len(tried) == 1
+    assert 4 < len(tried) <= 2 + 5700 / 600, "twice at first, and then every ten minutes at most"
 
 
 async def test_the_full_buffer_lets_go_of_nothing_for_it(

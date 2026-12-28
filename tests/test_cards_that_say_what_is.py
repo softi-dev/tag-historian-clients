@@ -72,6 +72,35 @@ async def test_refused_for_what_the_account_has_is_no_time_that_it_was_busy(
     assert card(hass, entry, ISSUE_SERVICE_UNAVAILABLE) is None
 
 
+async def test_hours_without_a_connection_are_no_time_that_it_was_busy(
+    hass: HomeAssistant, entry, make_forwarder, freezer  # noqa: F811
+) -> None:
+    """The router is off from one to five, with a 503 before and after it. The card said 240 minutes."""
+    away = [TagHistorianConnectionError("no route")] * 350
+    client = StubClient(BUSY, *away, BUSY)
+    make_forwarder(hass, entry, client)
+    await _reading(hass, 1)
+    await _advance(hass, freezer, 5)
+    began = dt_util.utcnow()
+    while len(client.bodies) < 352:
+        await _advance(hass, freezer, 41)
+    assert dt_util.utcnow() - began > timedelta(hours=3)
+    assert card(hass, entry, ISSUE_SERVICE_UNAVAILABLE) is None
+
+
+async def test_busy_and_out_of_reach_by_turns_is_one_time_of_it(
+    hass: HomeAssistant, entry, make_forwarder, freezer  # noqa: F811
+) -> None:
+    client = StubClient(*[BUSY, TagHistorianConnectionError("no route")] * 50)
+    make_forwarder(hass, entry, client)
+    await _reading(hass, 1)
+    await _advance(hass, freezer, 5)
+    for _ in range(55):
+        await _advance(hass, freezer, 41)
+    raised = card(hass, entry, ISSUE_SERVICE_UNAVAILABLE)
+    assert raised is not None and 30 <= int(raised.translation_placeholders["minutes"]) <= 38
+
+
 async def test_the_card_of_a_busy_one_goes_when_it_says_that_the_allowance_is_spent(
     hass: HomeAssistant, entry, make_forwarder, freezer  # noqa: F811
 ) -> None:
