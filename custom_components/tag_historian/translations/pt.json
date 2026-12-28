@@ -181,7 +181,7 @@
     },
     "daily_quota_exceeded": {
       "title": "Limite diário de leituras do Tag Historian atingido",
-      "description": "A sua conta usou a cota de leituras de hoje, então o Tag Historian está recusando dados novos até o limite ser zerado, o que acontece {when}. As leituras ficam retidas até lá, inclusive durante um reinício. Se a espera for longa, as mais antigas são soltas e não são enviadas depois. As que ficam retidas contam na cota do dia seguinte.\n\nDuas saídas: aumente o intervalo mínimo nas opções desta integração para enviar menos leituras, ou mude para um plano com uma cota maior."
+      "description": "A sua conta usou a cota de leituras de hoje, então o Tag Historian está recusando dados novos até o limite ser zerado, o que acontece {when}. As leituras ficam retidas até lá, inclusive durante um reinício. Se a espera for longa, as mais antigas são descartadas e podem se perder. As que ficam retidas contam na cota do dia seguinte.\n\nDuas saídas: aumente o intervalo mínimo nas opções desta integração para enviar menos leituras, ou mude para um plano com uma cota maior e depois recarregue esta integração."
     },
     "write_forbidden": {
       "title": "O Tag Historian não está aceitando dados desta conta",

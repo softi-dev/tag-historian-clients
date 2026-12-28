@@ -181,7 +181,7 @@
     },
     "daily_quota_exceeded": {
       "title": "Límite diario de mediciones de Tag Historian alcanzado",
-      "description": "Tu cuenta ha gastado su cupo de mediciones de hoy, así que Tag Historian rechaza datos nuevos hasta que el límite se reinicie, que será {when}. Las mediciones se retienen hasta entonces, también durante un reinicio. Si la espera es larga, las más antiguas se sueltan y no se envían después. Las que se retienen cuentan para el cupo del día siguiente.\n\nDos salidas: sube el intervalo mínimo en las opciones de esta integración para que se envíen menos mediciones, o pasa a un plan con un cupo mayor."
+      "description": "Tu cuenta ha gastado su cupo de mediciones de hoy, así que Tag Historian rechaza datos nuevos hasta que el límite se reinicie, que será {when}. Las mediciones se retienen hasta entonces, también durante un reinicio. Si la espera es larga, las más antiguas se descartan y pueden perderse. Las que se retienen cuentan para el cupo del día siguiente.\n\nDos salidas: sube el intervalo mínimo en las opciones de esta integración para que se envíen menos mediciones, o pasa a un plan con un cupo mayor y después recarga esta integración."
     },
     "write_forbidden": {
       "title": "Tag Historian no acepta datos de esta cuenta",

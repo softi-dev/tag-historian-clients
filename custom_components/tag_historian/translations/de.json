@@ -181,7 +181,7 @@
     },
     "daily_quota_exceeded": {
       "title": "Tageslimit für Messwerte bei Tag Historian erreicht",
-      "description": "Ihr Konto hat sein Kontingent an Messwerten für heute verbraucht; Tag Historian nimmt deshalb keine neuen Daten an, bis das Limit zurückgesetzt wird, und das geschieht {when}. Die Messwerte werden bis dahin zurückgehalten, auch über einen Neustart hinweg. Dauert das Warten lange, werden die ältesten losgelassen und auch später nicht gesendet. Die zurückgehaltenen werden auf das Kontingent des nächsten Tages angerechnet.\n\nZwei Auswege: Erhöhen Sie das Mindestintervall in den Optionen dieser Integration, damit weniger Messwerte gesendet werden, oder wechseln Sie zu einem Plan mit größerem Kontingent."
+      "description": "Ihr Konto hat sein Kontingent an Messwerten für heute verbraucht; Tag Historian nimmt deshalb keine neuen Daten an, bis das Limit zurückgesetzt wird, und das geschieht {when}. Die Messwerte werden bis dahin zurückgehalten, auch über einen Neustart hinweg. Dauert das Warten lange, werden die ältesten verworfen und können verloren gehen. Die zurückgehaltenen werden auf das Kontingent des nächsten Tages angerechnet.\n\nZwei Auswege: Erhöhen Sie das Mindestintervall in den Optionen dieser Integration, damit weniger Messwerte gesendet werden, oder wechseln Sie zu einem Plan mit größerem Kontingent und laden Sie diese Integration danach neu."
     },
     "write_forbidden": {
       "title": "Tag Historian nimmt von diesem Konto keine Daten an",

@@ -10,6 +10,7 @@ import json
 from datetime import timedelta
 from pathlib import Path
 
+import pytest
 from homeassistant.core import HomeAssistant
 
 from custom_components.tag_historian import forwarder as forwarder_module
@@ -179,38 +180,88 @@ async def test_a_changed_attribute_sends_the_same_state_once_more(
     assert len(account.stored) - begin == 12
 
 
-async def test_what_is_let_go_of_while_the_allowance_is_spent_is_not_sent_later(
-    hass: HomeAssistant, started, recorder, freezer, monkeypatch
-) -> None:
-    """ "the oldest are let go, and are not sent later": the card of a spent allowance.
+class Spent(Server):
+    """A Tag Historian that refuses readings for an hour while the day's allowance is spent."""
 
-    Until 2026.17.0 it said that they were read back from the recorder and arrived after all.
+    spent = False
+
+    async def async_write(self, body: str) -> WriteResult:
+        if self.spent:
+            return WriteResult(WriteOutcome.DAILY_QUOTA, retry_after=3600)
+        return await super().async_write(body)
+
+
+MAY_BE_LOST = {
+    "de": "werden die ältesten verworfen und können verloren gehen",
+    "en": "the oldest are dropped and may be lost",
+    "es": "las más antiguas se descartan y pueden perderse",
+    "fr": "les plus anciennes sont abandonnées et peuvent être perdues",
+    "pt": "as mais antigas são descartadas e podem se perder",
+    "pt-BR": "as mais antigas são descartadas e podem se perder",
+    "sv": "kastas de äldsta och kan gå förlorade",
+}
+
+
+@pytest.mark.parametrize("restart", [False, True])
+async def test_what_is_dropped_while_the_allowance_is_spent_may_be_lost(
+    hass: HomeAssistant, started, recorder, freezer, monkeypatch, restart: bool
+) -> None:
+    """ "the oldest are dropped and may be lost": the card of a spent allowance.
+
+    Until 2026.17.0 it said that they were read back from the recorder and arrived
+    after all. None are, and after a restart meanwhile some.
     """
     monkeypatch.setattr(forwarder_module, "MAX_QUEUE_LENGTH", 5)
     freezer.move_to(T0)
-    server = Server()
-    spent = False
-
-    async def allowance(_body: str) -> WriteResult | None:
-        return WriteResult(WriteOutcome.DAILY_QUOTA, retry_after=3600) if spent else None
-
-    server.before = allowance
-    await started(server)
+    server = Spent()
+    forwarder = await started(server)
     await put(hass, recorder, freezer, POWER, 10)
     await drain(hass, freezer, 3)
-    spent = True
-    for value in range(11, 21):
+    server.spent = True
+    for value in range(11, 14):
         await put(hass, recorder, freezer, POWER, value)
-    spent = False
+    if restart:
+        await forwarder.async_shutdown()
+        missed(hass, recorder, freezer, POWER, 14)
+        await started(server)
+        await drain(hass, freezer, 1)
+    else:
+        await put(hass, recorder, freezer, POWER, 14)
+    for value in range(15, 21):
+        await put(hass, recorder, freezer, POWER, value)
+    server.spent = False
     freezer.tick(timedelta(hours=1))
     await drain(hass, freezer, 20)
 
     held = [16, 17, 18, 19, 20]
-    assert server.values() == [10, *held], "and the recorder has them all"
+    missed_and_dropped = [14, 15] if restart else []
+    assert server.values() == [10, *missed_and_dropped, *held], "and the recorder has them all"
 
     texts = Path(repairs.__file__).parent / "translations"
-    for language in texts.glob("*.json"):
-        card = json.loads(language.read_text(encoding="utf-8"))["issues"]["daily_quota_exceeded"]
-        words = card["description"].lower()
-        assert "recorder" not in words, language.name
-        assert "enregistreur" not in words, language.name
+    assert {path.stem for path in texts.glob("*.json")} == set(MAY_BE_LOST)
+    for language, words in MAY_BE_LOST.items():
+        said = json.loads((texts / f"{language}.json").read_text(encoding="utf-8"))
+        assert words in said["issues"]["daily_quota_exceeded"]["description"], language
+
+
+async def test_a_larger_allowance_is_used_once_the_integration_is_loaded_again(
+    hass: HomeAssistant, started, recorder, freezer
+) -> None:
+    """ "or move to a plan with a larger allowance, and then reload this integration" """
+    freezer.move_to(T0)
+    server = Spent()
+    forwarder = await started(server)
+    await put(hass, recorder, freezer, POWER, 10)
+    await drain(hass, freezer, 3)
+    server.spent = True
+    await put(hass, recorder, freezer, POWER, 11)
+    await drain(hass, freezer, 3)
+    server.spent = False
+    await drain(hass, freezer, 20)
+    assert server.values() == [10], "it waits as long as it was told to"
+    await forwarder.async_shutdown()
+    await started(server)
+    await drain(hass, freezer, 3)
+    await put(hass, recorder, freezer, POWER, 12)
+    await drain(hass, freezer, 3)
+    assert server.values() == [10, 11, 12]
