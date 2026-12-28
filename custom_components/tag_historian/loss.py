@@ -473,9 +473,17 @@ class LossWatch:
         return not self._forwarder.holds(entity_id, mark.at)
 
     def _is_said(self, entity_id: str, now: float) -> bool:
-        """Whether all there is to say of one without a state is said: it is a meter, or marked."""
-        if self._last.get(entity_id, ...) is None and is_meter(
-            entity_id, self._attributes_of(entity_id)
+        """Whether all there is to say of one without a state is said: it is a meter, or marked.
+
+        One that has been taken away does not say any more that it was a meter. With
+        nothing of it to go by, it is not marked either.
+        """
+        if self._last.get(entity_id, ...) is None and (
+            is_meter(entity_id, self._attributes_of(entity_id))
+            or (
+                self.hass.states.get(entity_id) is None
+                and er.async_get(self.hass).async_get(entity_id) is None
+            )
         ):
             return True
         stands = self.stands.at(entity_id, now)

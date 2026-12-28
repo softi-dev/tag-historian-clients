@@ -199,12 +199,12 @@ async def test_while_the_clock_is_wrong_it_is_tried_ever_more_seldom_and_nothing
     assert why_not(hass) == lacks(RUNNING)
 
 
-@pytest.mark.parametrize("then", ["a word", "marked already", "a meter"])
+@pytest.mark.parametrize("then", ["a word", "marked already", "a meter", "a meter taken away"])
 async def test_one_there_is_nothing_more_to_say_of_keeps_nobody_from_saying_the_rest(
     hass: HomeAssistant, account: Account, line: MockConfigEntry, clock: Clock, freezer, then: str
 ) -> None:
     """Its last reading was refused, and it has no other: the line would not be known until it has."""
-    of = BOTTLES if then == "a meter" else RUNNING
+    of = BOTTLES if then.startswith("a meter") else RUNNING
     account.line |= {of}
     await minutes(hass, freezer, 3)
     if then == "marked already":
@@ -212,9 +212,14 @@ async def test_one_there_is_nothing_more_to_say_of_keeps_nobody_from_saying_the_
         await wait(hass, freezer, 400)
         assert account.shown(of) == LOST
     clock.jumps(hass, timedelta(minutes=30))
-    await change(hass, of, 5121 if then == "a meter" else "on")
+    await change(hass, of, 5121 if then.startswith("a meter") else "on")
     await wait(hass, freezer, 20)
-    await change(hass, of, "starting" if then == "a word" else "unavailable")
+    if then == "a meter taken away":
+        # It does not say any more that it was one.
+        hass.states.async_remove(of)
+        await hass.async_block_till_done()
+    else:
+        await change(hass, of, "starting" if then == "a word" else "unavailable")
     await wait(hass, freezer, 20)
     clock.is_put_right(hass)
     await wait(hass, freezer, 120)
