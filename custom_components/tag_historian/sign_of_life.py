@@ -42,8 +42,9 @@ to come.
 
 NOBODY IS TOLD WHEN IT DOES NOT GET THROUGH. No card, no new key asked for,
 nothing said afterwards for the time that has passed: a Home Assistant without a
-network is silent, as it should be. The next one goes at its time - a day later
-where Tag Historian does not know of it (a 404).
+network is silent, as it should be. The next one goes at its time - and where
+Tag Historian does not know of it (a 404) after twice as long each time, up to a
+day: a gateway that has nothing behind it for a minute answers the same.
 """
 
 from __future__ import annotations
@@ -74,7 +75,8 @@ ASK_SECONDS = 15 * 60
 # Nothing has been taken or answered for more than so many times as long as it
 # is to be said again after: it was away. A quiet house is heard after each.
 AWAY_TIMES = 2
-# How long a Tag Historian that does not know of it is not asked again.
+# How long a Tag Historian that does not know of it is not asked again, at the
+# most: a minute after the first 404, then twice as long each time.
 NOT_KNOWN_SECONDS = 24 * 60 * 60
 # How soon it is looked at again when it is time for it and something waits.
 LOOK_SECONDS = 10
@@ -114,6 +116,8 @@ class SignOfLife:
         self._looked_at = float("-inf")
         # Why Tag Historian makes nothing of it, as it last answered.
         self._because = ""
+        # How long it is left alone after a 404: longer after each in a row.
+        self._not_known: float = EVERY_SECONDS
         self._unsub_timer: CALLBACK_TYPE | None = None
         # Since when it is said: from when Home Assistant had started. None until then.
         self._begins_at: float | None = None
@@ -253,10 +257,12 @@ class SignOfLife:
         self._answered_at = self._now()
         self._was_away = False
         if answer is None:
-            self._not_before = self._now() + NOT_KNOWN_SECONDS
+            self._not_before = self._now() + self._not_known
+            self._not_known = min(2 * self._not_known, NOT_KNOWN_SECONDS)
             self._because = "this Tag Historian does not take it"
             self._forwarder.loss.want(frozenset())
         else:
+            self._not_known = EVERY_SECONDS
             self._every = min(max(answer.every_seconds, EVERY_LEAST_SECONDS), EVERY_MOST_SECONDS)
             self._forwarder.loss.want(answer.tell_if_lost or frozenset())
             if answer.tell_if_lost is None:

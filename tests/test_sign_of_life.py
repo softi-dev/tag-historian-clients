@@ -467,7 +467,7 @@ async def test_a_signal_of_the_line_that_the_minimum_interval_holds_back_is_not_
         (TagHistorianPermissionError("403"), 1),
         (TagHistorianConnectionError("no answer within 10 seconds"), 1),
         (RuntimeError("nobody foresaw this"), 1),
-        (None, 24 * 60),
+        (None, 1),
     ],
     ids=str,
 )
@@ -502,6 +502,51 @@ async def test_whatever_else_is_answered_is_met_in_silence_and_the_next_goes_at_
     assert account.fresh == [(HALL, 21.0, changed_at)]
     await minutes(hass, freezer, waits + 1)
     assert waits * 60 <= tried[1] - tried[0] <= waits * 60 + 62
+
+
+async def test_one_that_does_not_know_of_it_is_asked_after_twice_as_long_each_time_up_to_a_day(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    client = line.runtime_data.client
+    say = account.async_say_alive
+    tried: list[int] = []
+
+    async def not_known(at: datetime) -> AliveAnswer | None:
+        tried.append(second())
+        return None
+
+    client.async_say_alive.side_effect = not_known
+    for _ in range(4 * 24 * 4):
+        await pass_time(hass, freezer, 900)
+    after = [b - a for a, b in pairwise(tried)]
+    assert after == sorted(after)
+    assert after[-1] >= 24 * 60 * 60 - 1
+    assert len(tried) <= 15, "next to nothing for one that never learns of it"
+
+    # And where there is one that does, as before from its first answer on.
+    client.async_say_alive.side_effect = say
+    for _ in range(24 * 4 + 1):
+        await pass_time(hass, freezer, 900)
+    assert why_not(hass) == ""
+    account.signs.clear()
+    await minutes(hass, freezer, 3)
+    assert len(account.signs) == 3
+
+
+async def test_a_gateway_with_nothing_behind_it_for_a_minute_costs_a_minute(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    client = line.runtime_data.client
+    say = account.async_say_alive
+    answers = [None]
+
+    async def gateway(at: datetime) -> AliveAnswer | None:
+        return answers.pop() if answers else await say(at)
+
+    client.async_say_alive.side_effect = gateway
+    await minutes(hass, freezer, 3)
+    assert not answers
+    assert len(account.signs) == 2
 
 
 async def test_what_was_known_stays_when_it_is_not_answered(
