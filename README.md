@@ -540,7 +540,9 @@ the one from before.
 - Nor is anything known of a device while Home Assistant itself is away. One that
   is not back when Home Assistant has started is marked five minutes after that
   was last there, or half a minute after the start if it was away for longer. The
-  mark has the time of the start.
+  mark has the time of the start. After a power cut, when Home Assistant was last
+  there is known to within five minutes only, and it may be marked that much
+  sooner.
 - An entity you take out of the selection is marked as well if a line goes by it,
   for nothing says any more what its machine does. When you choose it again, its
   state is sent at once.
@@ -955,7 +957,7 @@ Everything below that needs your attention shows up in **Settings → Repairs**.
 
 | What happened | What the integration does |
 |---|---|
-| Your API key was revoked | Asks for a new one through Home Assistant's normal re-authentication card, and stops retrying the dead key meanwhile |
+| Your API key was revoked | Asks for a new one through Home Assistant's normal re-authentication card, and stops retrying the dead key meanwhile. With another key each entity sends the state it is in once more |
 | Some readings exceed your plan's series count | Names the series, counts the readings that were lost, keeps sending everything else, and offers to reopen the picker so you can deselect. Once your plan has room, each of them sends the state it is in, without waiting for it to change |
 | Today's reading allowance is spent | Holds the newest readings — through a restart too — and waits exactly as long as the API asks; it does not hammer a closed door. What no longer fits in the buffer meanwhile is over the allowance: counted, not sent later |
 | Tag Historian is busy, cannot check your key just now, or cannot be reached | Holds the readings and tries again. When Tag Historian answered (busy, or unable to take them just now: `429` or `503`), it waits as long as the API asks (half a minute when the answer names no wait, as a gateway's `503` may not), and raises a card only if that goes on for half an hour; that card never mentions your plan, because this is not about your plan. When nothing answers at all (your network or the host is down), or a gateway in front of Tag Historian answers `502` or `504` in its place, there is no wait to honour: it tries again half a minute after each failed attempt and raises no card (but for a start at which nothing answers for half an hour); the `last_error` attribute on the **readings dropped** sensor says why. A key Tag Historian could not check (it answers `503` with reason `sign_in_unavailable`) is not a key it refused (`401`), and the integration never asks you for a new one for it |
