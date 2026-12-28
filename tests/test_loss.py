@@ -975,6 +975,43 @@ async def test_chosen_again_after_a_change_in_the_second_of_its_mark_its_state_g
     assert len([row for row in account.fresh if row[0] == RUNNING]) <= 2
 
 
+@pytest.mark.parametrize("recorded", [True, False])
+@pytest.mark.parametrize("changed", [True, False])
+@pytest.mark.parametrize("connected", [True, False])
+async def test_chosen_again_it_says_once_what_it_has_become_meanwhile(
+    hass: HomeAssistant,
+    account: Account,
+    line: MockConfigEntry,
+    recorder,
+    freezer,
+    monkeypatch,
+    connected: bool,
+    changed: bool,
+    recorded: bool,
+) -> None:
+    """Whether the recorder can say so or not, and also when the connection comes later."""
+    if not recorded:
+        monkeypatch.setattr(
+            "custom_components.tag_historian.history.recorder_ready", lambda hass: False
+        )
+    await select(hass, line, SPEED, BOTTLES, HALL)
+    await wait(hass, freezer, 60)
+    if changed:
+        recorder.record(RUNNING, "on", dt_util.utcnow())
+        await change(hass, RUNNING, "on")
+        became = second()
+        await wait(hass, freezer, 60)
+    account.down = not connected
+    await select(hass, line, *LINE)
+    await wait(hass, freezer, 400)
+    await select(hass, line, RUNNING, SPEED)
+    await wait(hass, freezer, 400)
+    account.down = False
+    await minutes(hass, freezer, 20)
+    fresh = [row for row in account.fresh if row[0] == RUNNING]
+    assert fresh == ([(RUNNING, 1.0, became)] if changed else [])
+
+
 async def test_taken_out_of_the_selection_and_chosen_again_nothing_has_happened(
     hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
 ) -> None:

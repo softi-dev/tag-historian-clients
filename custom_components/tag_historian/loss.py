@@ -286,6 +286,8 @@ class LossWatch:
                 self._lost[entity_id] = since.timestamp()
             else:
                 self._has_a_state(entity_id)
+        # One that is chosen again: what it had become meanwhile nobody has said.
+        self._take_present_states()
         self._lost.update(dict.fromkeys(self._left, now.timestamp()))
         self._unsub_started = async_at_started(self.hass, self._on_started)
 
