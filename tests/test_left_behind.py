@@ -280,7 +280,7 @@ async def test_shut_and_nobody_can_say_whether_that_was_stored(
         await pass_time(hass, freezer, 40)
     assert stats.dropped_inflight == 1, "counted: it may not have been"
     (said,) = [record.getMessage() for record in caplog.records if "could not say" in record.getMessage()]
-    assert "not sent again" not in said and "the state it is in is sent" in said
+    assert "not sent again" not in said and "present state is sent" in said
     await all_is_well(hass, account, freezer)
     assert of(account, DOOR)[1:] == [(0.0, at)]
 

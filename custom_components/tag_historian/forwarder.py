@@ -3769,8 +3769,8 @@ class StateForwarder:
             self._count_mid_write(missing)
             LOGGER.warning(
                 "Tag Historian could not say whether %s readings were stored before the "
-                "connection or Home Assistant went away; they are counted as dropped, and of "
-                "each entity the state it is in is sent",
+                "connection or Home Assistant went away; they are counted as dropped, and each "
+                "entity's present state is sent",
                 missing,
             )
         self.stats.queued = self._held()
