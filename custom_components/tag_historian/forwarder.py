@@ -1634,9 +1634,9 @@ class StateForwarder:
         for it: there is more after the next batch.
 
         One refused for a clock that was ahead has a time that has not been, and
-        its state goes with the time it is. When that is far from the time it was
-        refused with: the clock has been put right then, or it is asked again only
-        now and then whether it is.
+        its state goes with the time it is. While the time it was refused with is
+        still to come: the clock has been put back since. Or long after that: it is
+        asked only now and then whether a clock is right that has not been.
 
         ``by_itself``: not behind a write that was taken, but every quarter of an
         hour, for a house in which nothing else is sent after that. One of them,
@@ -1656,7 +1656,7 @@ class StateForwarder:
             if by_itself and self.loss.is_wanted(entity_id):
                 continue
             refused_at = self._left_behind[entity_id]
-            too_soon = abs(now.timestamp() - refused_at) < CLOCK_AHEAD_SECONDS
+            too_soon = -CLOCK_PUT_BACK_SECONDS <= now.timestamp() - refused_at < CLOCK_AHEAD_SECONDS
             if too_soon and not by_itself and self._was_ahead(entity_id, refused_at):
                 continue
             if len(self._queue) >= MAX_QUEUE_LENGTH:
@@ -2657,9 +2657,9 @@ class StateForwarder:
                 stamp = state.last_updated.timestamp()
                 if stamp <= start or stamp >= end or stamp < cursor.timestamp():
                     continue
-                newest = stamp
                 if self._was_ahead(entity_id, stamp):
                     continue
+                newest = stamp
                 value = recorded_state_value(state.entity_id, state.state)
                 if value is None:
                     continue
@@ -2695,13 +2695,20 @@ class StateForwarder:
 
         ``newest``: the last the recorder has of it. By when the state changed:
         of an attribute that did the recorder says nothing.
+
+        Or it was passed over there, for a time between two at which readings of it were
+        refused: a clock had been ahead, and that time has come now. Of the others from
+        in between nobody can say by which clock they were made. This one goes: had it
+        been refused itself, it would be the last of them, or have been tried again
+        since - and what is sent once more then is the state it is in.
         """
         state = self._present_state(entity_id)
         value = None if state is None else state_to_value(state.state, state.domain)
         if state is None or value is None or newest >= state.last_changed.timestamp():
             return None
         at = state.last_updated.timestamp()
-        return None if at >= end or self._was_ahead(entity_id, at) else (state, value)
+        refused = any(at in span for span in self._ahead.get(entity_id, ()))
+        return None if at >= end or refused else (state, value)
 
     async def _async_read_back_last(
         self,
@@ -2892,6 +2899,10 @@ class StateForwarder:
     def was_ahead(self, entity_id: str, stamp: float) -> bool:
         """Whether its reading of then was refused for being ahead of Tag Historian's clock."""
         return self._was_ahead(self._name_of(entity_id), stamp)
+
+    def is_left_behind(self, entity_id: str) -> bool:
+        """Whether its newest reading was given up, and nothing has made up for that yet."""
+        return self._name_of(entity_id) in self._left_behind
 
     @callback
     def send_held_back(self, entity_id: str) -> None:
@@ -3758,7 +3769,8 @@ class StateForwarder:
             self._count_mid_write(missing)
             LOGGER.warning(
                 "Tag Historian could not say whether %s readings were stored before the "
-                "connection or Home Assistant went away; they are not sent again",
+                "connection or Home Assistant went away; they are counted as dropped, and of "
+                "each entity the state it is in is sent",
                 missing,
             )
         self.stats.queued = self._held()

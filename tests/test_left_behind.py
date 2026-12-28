@@ -263,7 +263,7 @@ async def test_one_that_cannot_be_taken_is_not_tried_for_ever(
 
 
 async def test_shut_and_nobody_can_say_whether_that_was_stored(
-    hass: HomeAssistant, account: Account, seen_open, recorder, freezer
+    hass: HomeAssistant, account: Account, seen_open, recorder, freezer, caplog
 ) -> None:
     """A proxy lets the writes through, and not the question of what Tag Historian has."""
 
@@ -279,6 +279,8 @@ async def test_shut_and_nobody_can_say_whether_that_was_stored(
     for _ in range(100):
         await pass_time(hass, freezer, 40)
     assert stats.dropped_inflight == 1, "counted: it may not have been"
+    (said,) = [record.getMessage() for record in caplog.records if "could not say" in record.getMessage()]
+    assert "not sent again" not in said and "the state it is in is sent" in said
     await all_is_well(hass, account, freezer)
     assert of(account, DOOR)[1:] == [(0.0, at)]
 
@@ -490,27 +492,77 @@ async def test_an_older_state_that_a_gap_ended_on_does_not_make_up_for_it(
     assert [value for value, _ in of(account, HALL)] == [19.0, 20.0, 22.0, 49.0]
 
 
-@pytest.mark.parametrize("first", [1, 6, 11, 13])
+@pytest.mark.parametrize("first", [1, 6, 11, 14])
+@pytest.mark.parametrize("ahead", [11, 20])
 async def test_it_takes_no_longer_than_the_readme_says(
-    hass: HomeAssistant, account: Account, seen_open, recorder, freezer, first: int
+    hass: HomeAssistant, account: Account, chosen, recorder, freezer, ahead: int, first: int
 ) -> None:
-    """Half an hour, at whatever minute the account's numbers happen to be read."""
-    ahead = timedelta(minutes=20)
-    wrong = {"by": ahead}
-    by_its_clock(account, wrong)
-    freezer.tick(ahead)
-    await goes_shut(hass, recorder)
+    """Half an hour for all of them, at whatever minute the account's numbers happen to be read."""
+    freezer.move_to(T0)
+    doors = [f"binary_sensor.door_{number}" for number in range(6)]
+    for door in doors:
+        stood(hass, door, "on", timedelta(minutes=5))
+    made = await chosen(*doors, min_interval=0)
     await pass_time(hass, freezer, 5)
-    held = seen_open.runtime_data.forwarder
+    wrong = {"by": timedelta(minutes=ahead)}
+    by_its_clock(account, wrong)
+    freezer.tick(wrong["by"])
+    for door in doors:
+        hass.states.async_set(door, "off")
+        recorder.record(door, "off", dt_util.utcnow())
+    await hass.async_block_till_done()
+    await pass_time(hass, freezer, 5)
+    held = made.runtime_data.forwarder
+    assert held.stats.dropped_ahead == 6
+    freezer.move_to(dt_util.utcnow() - wrong["by"])
     wrong["by"] = timedelta(0)
-    freezer.move_to(dt_util.utcnow() - ahead)
-    seen_open.runtime_data.coordinator.on_answer = None
+    made.runtime_data.coordinator.on_answer = None
+    await later(hass, ahead * 60 + 61)  # a test's timers would wait for the clock
     for minute in range(1, 31):
         await pass_time(hass, freezer, 60)
         if minute % 15 == first:
             held.async_quota_read(STUB_QUOTA)
-            await pass_time(hass, freezer, 5)
-    assert account.shown(DOOR) == 0.0
+            await drain(hass, freezer, 1)
+    assert [account.shown(door) for door in doors] == [0.0] * 6
+
+
+@kept
+@pytest.mark.parametrize("changes", [True, False], ids=["shut", "as it was"])
+async def test_the_time_that_a_clock_that_was_ahead_has_stamped_comes(
+    hass: HomeAssistant, account: Account, seen_open, recorder, freezer, keeps: bool, changes: bool
+) -> None:
+    """Two readings were refused, twenty minutes too early. When that time comes, nobody listens.
+
+    What was refused is not read back when its time has come. A door that is shut between
+    those two times, by a clock that is right, is another matter.
+    """
+    ahead = timedelta(minutes=20)
+    wrong = {"by": ahead}
+    by_its_clock(account, wrong)
+    begin = dt_util.utcnow() + ahead
+    freezer.move_to(begin)
+    for state in ("off", "on"):
+        if keeps:
+            recorder.record(DOOR, state, dt_util.utcnow())
+        hass.states.async_set(DOOR, state)
+        await hass.async_block_till_done()
+        await pass_time(hass, freezer, 120)
+    freezer.move_to(dt_util.utcnow() - ahead)
+    wrong["by"] = timedelta(0)
+    await later(hass, ahead.total_seconds() + 61)
+    hass.states.async_set(POWER, "11")
+    await drain(hass, freezer, 3)
+    held = seen_open.runtime_data.forwarder
+    assert [value for value, _ in of(account, DOOR)] == [1.0, 1.0] and not held._left_behind
+
+    freezer.move_to(begin + timedelta(seconds=30))
+    await hass.config_entries.async_set_disabled_by(seen_open.entry_id, ConfigEntryDisabler.USER)
+    freezer.tick(timedelta(seconds=30))
+    at = await goes_shut(hass, recorder if keeps else None) if changes else 0
+    freezer.tick(timedelta(minutes=5))
+    await hass.config_entries.async_set_disabled_by(seen_open.entry_id, None)
+    await all_is_well(hass, account, freezer)
+    assert of(account, DOOR)[2:] == ([(0.0, at)] if changes else [])
 
 
 @pytest.mark.parametrize("why", ["refused", "the clock is ahead"])
@@ -577,6 +629,29 @@ async def test_a_reload_does_not_ask_again_whether_the_clock_is_right(
         assert await hass.config_entries.async_setup(seen_open.entry_id)
         await pass_time(hass, freezer, 5)
     assert len(tried) == 1
+
+
+# --------------------------------------------------------------------------
+# A production line that is made afterwards
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("reloaded", [False, True], ids=["goes on", "reloaded"])
+async def test_a_line_goes_by_one_whose_reading_was_refused_before(
+    hass: HomeAssistant, account: Account, seen_open, recorder, freezer, reloaded: bool
+) -> None:
+    """The account is let in again, and nothing else changes: its tag stands at the older state."""
+    closed(account, FORBIDDEN)
+    await goes_shut(hass, recorder)
+    for _ in range(3):
+        await pass_time(hass, freezer, 20)
+    account.before = None
+    account.line = {DOOR}
+    if reloaded:
+        assert await hass.config_entries.async_reload(seen_open.entry_id)
+    for _ in range(31):
+        await pass_time(hass, freezer, 60)
+    assert [value for value, _ in of(account, DOOR)] == [1.0, 0.0]
 
 
 # --------------------------------------------------------------------------

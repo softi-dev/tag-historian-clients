@@ -181,8 +181,10 @@ class Standing:
         Tag Historian has the tag, so something of the entity has been sent, and it
         has sent nothing since this started. Not so if that state was refused.
         """
-        if self._forwarder.was_ahead(entity_id, stamp) or (
-            entity_id not in self._told and self._forwarder.is_newer(entity_id, stamp)
+        if (
+            self._forwarder.is_left_behind(entity_id)
+            or self._forwarder.was_ahead(entity_id, stamp)
+            or (entity_id not in self._told and self._forwarder.is_newer(entity_id, stamp))
         ):
             self.not_taken(entity_id)
         elif entity_id not in self._told and entity_id not in self._unsaid:
