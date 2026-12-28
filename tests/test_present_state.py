@@ -492,6 +492,48 @@ async def test_a_reload_and_a_restart_send_no_second_copy(
     assert account.readings[2:] == [(PRODUCT, 33.0, at)]
 
 
+async def test_after_a_new_key_each_gives_the_state_it_has_once_more(
+    hass: HomeAssistant, account: Account, chosen, freezer
+) -> None:
+    """To Tag Historian a key is a sender, and what only the old one sent is not the new one's."""
+    freezer.move_to(T0)
+    stood(hass, PRODUCT, 33, timedelta(days=3))
+    stood(hass, DOOR, "off", timedelta(hours=5))
+    made = await chosen(PRODUCT, DOOR)
+    await pass_time(hass, freezer, 3)
+    first = list(account.readings)
+    assert len(first) == 2
+
+    hass.config_entries.async_update_entry(made, data={**made.data, CONF_API_KEY: "another"})
+    for _ in range(3):
+        assert await hass.config_entries.async_reload(made.entry_id)
+        await hass.async_block_till_done()
+        await pass_time(hass, freezer, 60)
+    assert sorted(account.readings[2:]) == sorted(first), "the same readings, and once"
+
+
+@pytest.mark.parametrize("recorded", [True, False])
+async def test_after_a_new_key_what_changed_meanwhile_goes_once(
+    hass: HomeAssistant, account: Account, chosen, recorder, freezer, recorded: bool
+) -> None:
+    """Whether the recorder has it as well, or leaves the entity out."""
+    freezer.move_to(T0)
+    stood(hass, PRODUCT, 33, timedelta(days=3))
+    made = await chosen(PRODUCT)
+    await pass_time(hass, freezer, 3)
+    assert await hass.config_entries.async_unload(made.entry_id)
+    freezer.tick(timedelta(seconds=30))
+    stood(hass, PRODUCT, 50, timedelta())
+    if recorded:
+        recorder.record(PRODUCT, "50", dt_util.utcnow())
+    freezer.tick(timedelta(seconds=30))
+    hass.config_entries.async_update_entry(made, data={**made.data, CONF_API_KEY: "another"})
+    assert await hass.config_entries.async_setup(made.entry_id)
+    for _ in range(3):
+        await pass_time(hass, freezer, 60)
+    assert [value for _, value, _ in account.readings] == [33, 50]
+
+
 async def test_one_that_was_there_before_this_listened_again_goes_once_after_a_restart(
     hass: HomeAssistant, account: Account, chosen, freezer
 ) -> None:

@@ -92,6 +92,7 @@ is provable rather than asserted.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import math
 from collections import deque
 from collections.abc import Callable, Container
@@ -134,6 +135,7 @@ from .const import (
     BACKFILL_BATCH_SIZE,
     BATCH_BUFFER_SIZE,
     BATCH_TIMEOUT_SECONDS,
+    CONF_API_KEY,
     LOGGER,
     LOSS_SAVE_SECONDS,
     MAX_POINTS_PER_REQUEST,
@@ -546,6 +548,11 @@ class StateForwarder:
         # Everything up to it is accounted for; a gap is what lies between it
         # and the oldest reading still held.
         self._acked: dict[str, float] = {}
+        # The key this sends with, as it is known from one run to the next, and
+        # whether it is another than the last run's (:meth:`_take_present_states`).
+        key = str(entry.data.get(CONF_API_KEY, ""))
+        self._key_mark = hashlib.sha256(key.encode()).hexdigest()[:16]
+        self._has_other_key = False
         # The selected entities whose newest answered reading was refused for
         # want of a tag (a 422 that names it). Their watermark stands past a
         # reading Tag Historian does not have; their present state is sent
@@ -803,6 +810,7 @@ class StateForwarder:
             acked[entity_id] = max(float(stamp), acked.get(entity_id, float("-inf")))
         clean = bool(saved.get("clean"))
         self._acked = acked
+        self._has_other_key = saved.get("key_mark", self._key_mark) != self._key_mark
         no_room = saved.get("no_room")
         self._no_room = {
             renamed.get(str(entity_id), str(entity_id))
@@ -1346,6 +1354,7 @@ class StateForwarder:
             "loss": self.loss.saved(self._marks),
             "save_every": WATERMARK_SAVE_SECONDS,
             "daily_limit": self.daily_limit,
+            "key_mark": self._key_mark,
             "counters": {name: getattr(self.stats, name) for name in SAVED_COUNTERS},
         }
         on_disk = self._disk_sending_ok
@@ -1523,6 +1532,13 @@ class StateForwarder:
         quota's card reloads the entry when it is answered - and when a quota
         poll shows room (:meth:`async_room`).
 
+        AND AFTER A NEW KEY, of each entity: to Tag Historian a key is a sender,
+        and what only the one before it has sent is not this one's. A line that
+        stood still would be "not known" until each of its machines had changed,
+        whatever this says of being there, and it would name none of its tags to
+        be told of when they are lost (sign_of_life.py). The same reading a
+        second time does no harm.
+
         An entity that is unavailable or unknown gives its first real state
         itself, when it has one. One whose state is a word nothing can be made
         of is named on the counter for it now, not at its next change.
@@ -1532,7 +1548,8 @@ class StateForwarder:
         for entity_id in self._entity_ids:
             if entity_id in held or entity_id in self._trailing or entity_id in but:
                 continue
-            if entity_id in self._acked and entity_id not in self._no_room:
+            answered = entity_id in self._acked and entity_id not in self._no_room
+            if answered and not self._has_other_key:
                 continue
             state = self._present_state(entity_id)
             if state is None:
@@ -1551,6 +1568,7 @@ class StateForwarder:
             last = self._last_sent.get(entity_id)
             self._last_sent[entity_id] = max(state.last_updated, last or state.last_updated)
             self._enqueue(state, value)
+        self._has_other_key = False
 
     @callback
     def _handle_state_change(self, event: Event[EventStateChangedData]) -> None:
