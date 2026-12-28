@@ -166,6 +166,10 @@ MAX_MARKS = 1000
 # refused by itself: twice as long each time, up to the longest.
 MARK_REFUSED_SECONDS = 60
 MARK_REFUSED_MOST_SECONDS = 15 * 60
+# How many times marks get no answer and readings do, in between, before it is
+# taken to be the marks: a connection that comes and goes does that too, and a
+# mark that readings go past is not sent any more.
+MARKS_ALONE_TRIES = 3
 
 
 def _until_midnight() -> int:
@@ -553,6 +557,12 @@ class StateForwarder:
         key = str(entry.data.get(CONF_API_KEY, ""))
         self._key_mark = hashlib.sha256(key.encode()).hexdigest()[:16]
         self._has_other_key = False
+        # Marks of loss were sent and got no answer: whether readings have been
+        # answered for since. None where nothing of the kind is known, and marks
+        # go first. And how often they had, and marks again got none
+        # (:meth:`_marks_not_taken`).
+        self._answered_since: bool | None = None
+        self._marks_alone = 0
         # The selected entities whose newest answered reading was refused for
         # want of a tag (a 422 that names it). Their watermark stands past a
         # reading Tag Historian does not have; their present state is sent
@@ -2888,9 +2898,27 @@ class StateForwarder:
             mark for mark in self._marks if passed.get(self._target(mark.entity_id), 0.0) < mark.at
         ]
 
+    def _beside_the_marks(self) -> int | None:
+        """Where the oldest reading is that waits for no mark, in what is sent next. None for none."""
+        source, end = self._backfill, len(self._backfill)
+        if not source:
+            if self._backfill_running or self._cut_short:
+                return None  # what is read back goes first
+            source = self._queue
+            end = self._segments[0] if self._segments else len(source)
+        waits: dict[str, int] = {}
+        for mark in self._marks:
+            if not self._rests(mark):
+                waits.setdefault(self._target(mark.entity_id), mark.at)
+        for index, item in enumerate(islice(source, end)):
+            if item.timestamp < waits.get(item.encoded_for, math.inf):
+                return index
+        return None
+
     async def _async_send_marks(self, marks: list[Mark]) -> None:
         """Send these, and decide what is next. They are held until Tag Historian has them."""
         taken = False
+        answered_since, self._answered_since = self._answered_since, None
         self._flushing = True
         try:
             ahead = await self._client.async_mark_lost(
@@ -2901,8 +2929,9 @@ class StateForwarder:
             )
         except Exception as err:  # whatever it is, none is let go of for it
             if not self._closed:
-                self._marks_not_taken(marks, err)
+                self._marks_not_taken(marks, err, alone=bool(answered_since))
         else:
+            self._marks_alone = 0
             # When this has stopped they are saved as still to be sent. That
             # they are then sent twice does no harm.
             taken = not self._closed and self._marks_taken(marks, ahead)
@@ -2933,8 +2962,31 @@ class StateForwarder:
         self.save_loss()
         return bool(taken)
 
-    def _marks_not_taken(self, marks: list[Mark], err: Exception) -> None:
-        """What is not about these marks is met as it is for a batch of readings, and they wait."""
+    def _marks_not_taken(self, marks: list[Mark], err: Exception, *, alone: bool) -> None:
+        """What is not about these marks is met as it is for a batch of readings, and they wait.
+
+        But they have a way in of their own, and no reading is to depend on it. So
+        where they get no answer it is readings that go next, if there are any
+        that wait for no mark (:meth:`_beside_the_marks`). Where those are answered
+        for, and the marks again are not, it may be marks ``alone`` that do not get
+        through. After a few such times they are met as refused ones are.
+        """
+        unanswered = isinstance(
+            err, TagHistorianAuthError | TagHistorianConnectionError
+        ) and not isinstance(err, TagHistorianAnsweredError)
+        if not unanswered:
+            self._marks_alone = 0
+        else:
+            self._answered_since = False
+        if unanswered and alone:
+            self._marks_alone += 1
+            if self._marks_alone < MARKS_ALONE_TRIES:
+                self.stats.last_error = str(err) or type(err).__name__
+                self._pause(CONNECTION_RETRY_SECONDS)
+            else:
+                self._answered_since = True
+                self._refuse_marks(marks, str(err) or type(err).__name__)
+            return
         self._over_allowance = isinstance(err, TagHistorianAllowanceError)
         match err:
             case TagHistorianAuthError():
@@ -2949,7 +3001,7 @@ class StateForwarder:
                 self._left_alone(str(err), err.retry_after)
             case TagHistorianNoTagError() if self.loss.no_such_tag(err.tag):
                 LOGGER.debug("Nothing is lost with %s, which is no tag any more", err.tag)
-            case TagHistorianConnectionError() if not isinstance(err, TagHistorianAnsweredError):
+            case _ if unanswered:
                 self._not_reached(str(err))
             case _:
                 self._refuse_marks(marks, str(err) or type(err).__name__)
@@ -3072,13 +3124,16 @@ class StateForwarder:
         self._tidy_segments()
         if not self._sendable():
             return
-        if marks := self._marks_to_go():
+        # Marks go first - but for once, when the last ones got no answer.
+        beside = self._beside_the_marks() if self._answered_since is False else None
+        if beside is None and (marks := self._marks_to_go()):
             await self._async_send_marks(marks)
             return
 
         source = self._backfill if self._backfill else self._queue
         self._flushing = True
-        batch = self._take(source)
+        marks_unanswered, self._answered_since = self._answered_since is not None, None
+        batch = self._take(source, beside or 0)
         if self._marks:
             newest: dict[str, float] = {}
             for item in batch:
@@ -3127,6 +3182,8 @@ class StateForwarder:
 
             self._flushing = False
             sent = self.stats.sent
+            if marks_unanswered and not result.retryable:
+                self._answered_since = True
             self._handle_result(result, batch)
             self._inflight = None
             self._inflight_restored = False
@@ -3146,11 +3203,20 @@ class StateForwarder:
                 self._abandon_inflight()
                 self._flushing = False
 
-    def _take(self, source: deque[Queued]) -> list[Queued]:
-        """Take the next batch out of ``source``, and remember where it came from."""
+    def _take(self, source: deque[Queued], beside: int = 0) -> list[Queued]:
+        """Take the next batch out of ``source``, and remember where it came from.
+
+        ``beside``: only the one there, from behind some that wait for a mark.
+        """
         restored = source is self._queue and bool(self._segments)
         self._inflight_restored = restored
         self._probing = False
+        if beside:
+            item = source[beside]
+            del source[beside]
+            if restored:
+                self._segments[0] -= 1
+            return [item]
         if self._suspect is not None:
             index = self._probe_index(source)
             if index is not None:

@@ -1681,6 +1681,66 @@ async def test_many_that_are_never_taken_do_not_keep_another_from_its_turn(
     assert [tag for tag, _, _ in account.marks] == many[-1:]
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        TagHistorianConnectionError("no route"),
+        TagHistorianUnansweredError("no answer"),
+        TagHistorianBusyError("busy", retry_after=20),
+        TagHistorianAuthError("no"),
+    ],
+    ids=lambda answer: type(answer).__name__,
+)
+async def test_where_marks_alone_do_not_get_through_no_reading_waits_for_them(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer, answer: Exception
+) -> None:
+    """They go another way in than readings do, and something may be wrong with that one."""
+    tried: list[int] = []
+
+    async def no(_readings: list[LostReading]) -> None:
+        tried.append(second())
+        raise answer
+
+    account.before_a_mark = no
+    gone = await lose(hass, RUNNING)
+    await wait(hass, freezer, 303)
+    for step in range(60):
+        await change(hass, HALL, 10 + step / 10)
+        await wait(hass, freezer, 60)
+        assert account.readings[-1][:2] == (HALL, 10 + step / 10), "an hour, and none is late"
+    assert len(tried) <= 14, "and they are tried ever more seldom"
+
+    account.before_a_mark = None
+    await wait(hass, freezer, 910)
+    assert account.marks == [(RUNNING, 0.0, gone)]
+    assert told_as_lost(hass) == [RUNNING]
+
+
+async def test_after_an_outage_no_reading_goes_past_a_mark_that_gets_no_answer_at_first(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    """A connection that comes and goes. The time it was lost for would not be known any more."""
+    account.down = True
+    gone = await lose(hass, RUNNING)
+    await wait(hass, freezer, 400)
+    await change(hass, RUNNING, "on")
+    back = second()
+    await change(hass, HALL, 21)
+    left = 2
+
+    async def not_yet(_readings: list[LostReading]) -> None:
+        nonlocal left
+        if left:
+            left -= 1
+            raise TagHistorianConnectionError("no route")
+
+    account.before_a_mark = not_yet
+    account.down = False
+    await wait(hass, freezer, 200)
+    assert account.story(RUNNING)[-2:] == [(LOST, gone), (1.0, back)]
+    assert (HALL, 21.0, back) in account.readings
+
+
 async def test_one_ahead_of_its_clock_is_refused_alone_and_told_later(
     hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
 ) -> None:
