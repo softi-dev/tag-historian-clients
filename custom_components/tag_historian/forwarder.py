@@ -2776,12 +2776,12 @@ class StateForwarder:
         in that state before ``after``, the second its tag stands at something else
         from: so it is with one that has taken the place of the one that is lost.
 
-        Not while the recorder may yet give it. It is asked for again. Whether it
-        goes.
+        Not while the recorder may yet give it, or a reading from after that is still
+        to be sent. It is asked for again. Whether it goes.
         """
         if entity_id not in self._entity_ids or self._closed or self._stopping:
             return False
-        if self._in_doubt or self._reading_back:
+        if self._in_doubt or self._reading_back or self.holds(entity_id, after):
             return False
         state = self._present_state(entity_id)
         value = None if state is None else state_to_value(state.state, state.domain)

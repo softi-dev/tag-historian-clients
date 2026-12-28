@@ -998,6 +998,23 @@ async def test_back_and_not_sent_yet_a_reload_does_not_send_it_twice(
     assert [row for row in account.fresh if row[0] == RUNNING] == [(RUNNING, 0.0, back)]
 
 
+async def test_what_waits_to_be_sent_is_not_put_in_line_again(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    """Whatever made somebody think that nothing says so: after another name, that can be."""
+    await wait(hass, freezer, 60)
+    account.settle()
+    account.down = True
+    await change(hass, RUNNING, "on")
+    at = second()
+    await wait(hass, freezer, 5)
+    forwarder = line.runtime_data.forwarder
+    assert forwarder.send_present(RUNNING, after=at - 30) is False
+    account.down = False
+    await wait(hass, freezer, 60)
+    assert account.fresh == [(RUNNING, 1.0, at)]
+
+
 @pytest.mark.parametrize("recorded", [True, False])
 @pytest.mark.parametrize("changed", [True, False])
 @pytest.mark.parametrize("connected", [True, False])
