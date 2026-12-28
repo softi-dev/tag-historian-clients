@@ -553,7 +553,9 @@ class LossWatch:
         unknown_since = since if since > started else min(begins, self._before)
         if (left := unknown_since + LOST_SECONDS - now) > 0:
             return left
-        if entity_id in self._left and self._forwarder.holds(entity_id, float("-inf")):
+        if (
+            entity_id in self._left or entity_id not in self._last
+        ) and self._forwarder.holds(entity_id, float("-inf")):
             # The last of it is still to go. Nor is Tag Historian asked before
             # that what it has: it may have it as lost, and be told otherwise by it.
             return LOOK_SECONDS

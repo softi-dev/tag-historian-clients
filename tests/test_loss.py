@@ -2499,6 +2499,35 @@ async def test_with_the_clock_put_back_a_mark_does_not_outlast_the_device(
     assert len(account.marks) == 1
 
 
+async def test_one_chosen_again_that_is_gone_is_asked_for_when_the_last_of_it_has_gone(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    """It was lost and back while there was no connection, and is lost once more. The first mark goes first:
+
+    then Tag Historian has it as lost, until it is told otherwise by what waits.
+    """
+    account.down = True
+    await lose(hass, RUNNING)
+    await wait(hass, freezer, 303)
+    await change(hass, RUNNING, "on")
+    ran = second()
+    await wait(hass, freezer, 60)
+    await select(hass, line, SPEED, BOTTLES, HALL)
+    await wait(hass, freezer, 60)
+    await lose(hass, RUNNING)
+    await wait(hass, freezer, 60)
+    await select(hass, line, *LINE)
+    chosen_again = second()
+    await wait(hass, freezer, 600)
+    account.down = False
+    for _ in range(12):
+        await wait(hass, freezer, 10)
+    assert account.story(RUNNING)[-2] == (1.0, ran)
+    assert account.shown(RUNNING) == LOST
+    assert account.story(RUNNING)[-1][1] <= chosen_again + 1
+    assert told_as_lost(hass) == [RUNNING]
+
+
 @pytest.mark.parametrize("back", [30, 600, 1500])
 async def test_with_the_clock_put_back_to_before_the_last_reading_one_loss_is_one_mark(
     hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer, back: int
