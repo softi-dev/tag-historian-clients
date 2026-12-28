@@ -4113,9 +4113,13 @@ class StateForwarder:
             self._probed.clear()
             return
         if self._error_limit is not None:
-            self._error_limit *= 2
+            # Not forgotten before one that could be of the full size has gone
+            # through. Something in front that takes more than half of that, and
+            # not all of it, would be met as new each time, half a minute apart.
             if self._error_limit >= MAX_POINTS_PER_REQUEST:
                 self._forget_errors()
+            else:
+                self._error_limit = min(2 * self._error_limit, MAX_POINTS_PER_REQUEST)
 
     def _refuse(self, source: deque[Queued]) -> None:
         """Let go of the reading at the front: Tag Historian cannot take it."""

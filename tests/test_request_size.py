@@ -18,6 +18,7 @@ from datetime import timedelta
 import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from custom_components.tag_historian.api import (
     TagHistorianConnectionError,
@@ -119,6 +120,24 @@ async def test_nothing_is_lost_to_something_in_front_that_takes_less(
     assert server.too_large, "it was met"
     assert sorted(server.values) == held, "every one of them, and once"
     assert forwarder.stats.dropped_quota == 0
+
+
+async def test_nor_does_it_hold_what_was_held_up(hass: HomeAssistant, started, freezer) -> None:
+    """Half of a full request goes through, and a full one does not: that is met once, and not each time."""
+    server = Real(2500)
+    await started(server)
+    held = await an_hour_without_a_network(hass, freezer)
+    server.down = False
+    back = dt_util.utcnow()
+    for _ in range(300):
+        if len(server.values) >= len(held):
+            break
+        freezer.tick(timedelta(seconds=1))
+        async_fire_time_changed(hass, dt_util.utcnow())
+        await hass.async_block_till_done()
+
+    assert sorted(server.values) == held
+    assert (dt_util.utcnow() - back).total_seconds() < 90
 
 
 class OneAtATime(Server):
