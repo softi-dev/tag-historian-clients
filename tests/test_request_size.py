@@ -25,7 +25,7 @@ from custom_components.tag_historian.api import (
     WriteResult,
 )
 
-from .test_no_loss import drain
+from .test_no_loss import Server, drain
 from .test_persistence import (  # noqa: F401 - the fixtures are used by name
     POWER,
     entry,
@@ -39,6 +39,9 @@ FIELDS = (
     "state_class_str=",
     "last_reset_str=",
 )
+
+
+TOO_LARGE = WriteResult(WriteOutcome.SERVER_ERROR, too_large=True, message="request too large")
 
 
 class Real:
@@ -62,7 +65,7 @@ class Real:
         self.largest = max(self.largest, size)
         if size > self.takes:
             self.too_large += 1
-            return WriteResult(WriteOutcome.SERVER_ERROR, message="request too large")
+            return TOO_LARGE
         self.values += [float(line.split(" value=")[1].split(",")[0]) for line in lines]
         return WriteResult(WriteOutcome.OK)
 
@@ -116,3 +119,35 @@ async def test_nothing_is_lost_to_something_in_front_that_takes_less(
     assert server.too_large, "it was met"
     assert sorted(server.values) == held, "every one of them, and once"
     assert forwarder.stats.dropped_quota == 0
+
+
+class OneAtATime(Server):
+    """Knows the newest it has, to the second. In front of it is something that takes one reading in one."""
+
+    too_large = 0
+
+    async def async_write(self, body: str) -> WriteResult:
+        if not self.down and len(body.splitlines()) > 1:
+            self.too_large += 1
+            return TOO_LARGE
+        return await super().async_write(body)
+
+
+async def test_what_was_too_large_is_not_taken_for_stored(
+    hass: HomeAssistant, started, freezer
+) -> None:
+    """Two of one second, and the first of them is there: that says nothing of the second."""
+    server = OneAtATime()
+    server.down = True
+    forwarder = await started(server)
+    freezer.move_to(dt_util.utcnow().replace(microsecond=0))
+    for value in range(8):
+        freezer.tick(timedelta(seconds=0.4))
+        hass.states.async_set(POWER, str(value))
+    await hass.async_block_till_done()
+    server.down = False
+    await drain(hass, freezer, 60)
+
+    assert server.too_large, "it was met"
+    server.everything_once(0, 7)
+    assert forwarder.stats.dropped_inflight == 0

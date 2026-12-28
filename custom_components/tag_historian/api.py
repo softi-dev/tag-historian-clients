@@ -230,6 +230,9 @@ class WriteResult:
     ahead_after: int | None = None
     # Points refused for any other reason the body names (a computed tag's name).
     refused_other: int = 0
+    # A 413: turned away for its size, so nothing of it is stored. After any
+    # other error that is not known.
+    too_large: bool = False
     message: str = ""
 
     @property
@@ -1242,7 +1245,9 @@ class TagHistorianClient:
             # times over in a long outage; the forwarder logs it now and then.
             LOGGER.debug("Tag Historian answered a write with %s: %s", response.status, message)
             return WriteResult(
-                WriteOutcome.SERVER_ERROR, message=message or f"write answered {response.status}"
+                WriteOutcome.SERVER_ERROR,
+                too_large=response.status == 413,
+                message=message or f"write answered {response.status}",
             )
 
         if response.status == 400 and (ahead := _AHEAD_RE.search(message)):

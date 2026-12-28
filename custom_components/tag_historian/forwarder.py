@@ -3843,7 +3843,7 @@ class StateForwarder:
         self._over_allowance = result.outcome is WriteOutcome.DAILY_QUOTA
 
         if result.outcome is WriteOutcome.SERVER_ERROR:
-            self._handle_server_error(batch, result.message)
+            self._handle_server_error(batch, result.message, too_large=result.too_large)
             return
 
         if result.outcome in (
@@ -3993,7 +3993,9 @@ class StateForwarder:
             elif index not in ahead:
                 self._no_room.discard(item.entity_id)
 
-    def _handle_server_error(self, batch: list[Queued], message: str) -> None:
+    def _handle_server_error(
+        self, batch: list[Queued], message: str, *, too_large: bool = False
+    ) -> None:
         """An error of Tag Historian's own, or something nobody foresaw: nothing is dropped for it.
 
         Sent again as it is, a batch with one reading in it that cannot be
@@ -4018,7 +4020,7 @@ class StateForwarder:
             self._unavailable_since = now
         self.stats.last_error = message
         probing = self._probing
-        self._requeue(batch, in_doubt=True)
+        self._requeue(batch, in_doubt=not too_large)
         if self._closed:
             return
         self._writes_failing()

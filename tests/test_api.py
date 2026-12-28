@@ -557,6 +557,7 @@ async def test_a_body_that_is_too_large_is_sent_again_in_halves(
     result = await client.async_write(BODY)
 
     assert result.outcome is WriteOutcome.SERVER_ERROR
+    assert result.too_large, "so nothing of it is stored"
 
 
 async def test_quota_comes_from_the_api_and_nowhere_else(
