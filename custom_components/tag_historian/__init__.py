@@ -106,6 +106,7 @@ from .renames import (
 )
 from .repairs import (
     async_clear_bring_years_issue,
+    async_clear_daily_quota_issue,
     async_clear_not_reached_issue,
     async_clear_write_issues,
     async_maybe_raise_not_reached_issue,
@@ -424,6 +425,8 @@ async def _async_set_up_the_rest(
     entry.async_on_unload(coordinator.async_add_listener(_room_for_tags))
     # A larger plan again, for the readings a spent allowance holds back.
     coordinator.on_answer = forwarder.async_quota_read
+    # Its card has a time on it, which the next run knows nothing of. That one raises its own.
+    entry.async_on_unload(lambda: async_clear_daily_quota_issue(hass, entry))
 
     # That this Home Assistant is there while nothing changes, so that a
     # production line that stands still is not taken for one that has lost its

@@ -16,6 +16,7 @@ from pytest_homeassistant_custom_component.common import (
     async_fire_time_changed,
 )
 
+from custom_components.tag_historian import repairs
 from custom_components.tag_historian.api import (
     TagHistorianAuthError,
     TagHistorianClient,
@@ -364,7 +365,7 @@ async def test_room_in_the_allowance_ends_the_wait_for_it_and_no_other_wait(
 async def test_refused_all_the_same_it_is_tried_once_for_each_look_at_the_allowance(
     hass: HomeAssistant, entry, make_forwarder
 ) -> None:
-    """The plan can be a minute newer where it is read than where readings are taken."""
+    """The next look may show the very same numbers, and it is tried again all the same."""
     spent = WriteResult(WriteOutcome.DAILY_QUOTA, retry_after=36000, message="daily quota")
     client = StubClient(spent, spent, spent)
     forwarder = make_forwarder(hass, entry, client)
@@ -378,6 +379,74 @@ async def test_refused_all_the_same_it_is_tried_once_for_each_look_at_the_allowa
         await _tick(hass, 800)
         assert len(client.bodies) == tries, "and no more until the next look"
     assert forwarder.stats.queued == 0
+
+
+async def test_with_room_again_the_card_goes_also_when_the_write_gets_no_answer(
+    hass: HomeAssistant, entry, make_forwarder
+) -> None:
+    client = StubClient(
+        WriteResult(WriteOutcome.DAILY_QUOTA, retry_after=36000, message="daily quota"),
+        TagHistorianConnectionError("no route"),
+    )
+    forwarder = make_forwarder(hass, entry, client)
+    hass.states.async_set("sensor.house_power", "1500")
+    await hass.async_block_till_done()
+    await _tick(hass, 2)
+    issues, card = ir.async_get(hass), (DOMAIN, issue_id(entry, ISSUE_DAILY_QUOTA))
+    assert issues.async_get_issue(*card) is not None
+    forwarder.async_quota_read(LARGER)
+    await _tick(hass, 5)
+    assert len(client.bodies) == 2
+    assert issues.async_get_issue(*card) is None
+
+
+NOT_ALL_TAKEN = {
+    "no room for a tag": WriteResult(
+        WriteOutcome.PARTIAL_TAG_QUOTA, skipped_tags=["one"], dropped_points=1
+    ),
+    "some refused": WriteResult(WriteOutcome.PARTIAL_REFUSED, message="partial"),
+    "all ahead of the clock": WriteResult(WriteOutcome.ALL_AHEAD, message="ahead"),
+}
+
+
+@pytest.mark.parametrize("answer", NOT_ALL_TAKEN.values(), ids=NOT_ALL_TAKEN)
+async def test_a_card_that_says_that_nothing_is_taken_goes_though_some_are_refused(
+    hass: HomeAssistant, entry, make_forwarder, answer: WriteResult
+) -> None:
+    """With more entities than tags every batch can be answered like that, for months."""
+    client = StubClient(answer)
+    make_forwarder(hass, entry, client)
+    repairs.async_raise_daily_quota_issue(hass, entry, 3600)
+    repairs.async_raise_forbidden_issue(hass, entry, "no")
+    repairs.async_maybe_raise_unavailable_issue(hass, entry, 7200)
+    repairs.async_raise_tag_quota_issue(hass, entry, ["one"], 1)
+    hass.states.async_set("sensor.house_power", "1500")
+    await hass.async_block_till_done()
+    await _tick(hass, 2)
+    assert len(client.bodies) == 1
+    left = {kind for _, kind in ir.async_get(hass).issues}
+    assert left == {issue_id(entry, ISSUE_TAG_QUOTA)}, "that one is as true as it was"
+
+
+async def test_how_long_nothing_was_taken_is_counted_from_the_last_that_was(
+    hass: HomeAssistant, entry, make_forwarder, freezer
+) -> None:
+    """Also when some of it was refused. The card said 111 minutes after two of them."""
+    busy = WriteResult(WriteOutcome.UNAVAILABLE, retry_after=60, message="busy")
+    client = StubClient(busy, NOT_ALL_TAKEN["no room for a tag"], busy)
+    make_forwarder(hass, entry, client)
+    hass.states.async_set("sensor.house_power", "1500")
+    await hass.async_block_till_done()
+    await _advance(hass, freezer, 5)
+    await _advance(hass, freezer, 70)
+    assert len(client.bodies) == 2
+    await _advance(hass, freezer, 3600)
+    hass.states.async_set("sensor.house_power", "1600")
+    await hass.async_block_till_done()
+    await _advance(hass, freezer, 5)
+    assert len(client.bodies) == 3
+    issues = ir.async_get(hass)
+    assert issues.async_get_issue(DOMAIN, issue_id(entry, ISSUE_SERVICE_UNAVAILABLE)) is None
 
 
 async def test_a_look_at_the_allowance_leaves_a_batch_alone_that_is_on_its_way(

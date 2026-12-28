@@ -181,7 +181,7 @@
     },
     "daily_quota_exceeded": {
       "title": "Limite quotidienne de mesures de Tag Historian atteinte",
-      "description": "Votre compte a utilisé son quota de mesures pour aujourd’hui : Tag Historian refuse donc les nouvelles données jusqu’à la remise à zéro de la limite, à {time}. Les mesures sont retenues jusque-là, y compris pendant un redémarrage. Si l’attente est longue, les plus anciennes sont abandonnées et peuvent être perdues. Celles qui sont retenues comptent dans le quota du jour où elles sont envoyées.\n\nDeux façons d’éviter que cela se reproduise : augmentez l’intervalle minimal dans les options de cette intégration pour envoyer moins de mesures, ou passez à une formule au quota plus élevé. Avec un quota plus élevé, l’envoi reprend au bout d’un quart d’heure environ."
+      "description": "Votre compte a utilisé son quota de mesures pour aujourd’hui : Tag Historian refuse donc les nouvelles données jusqu’à la remise à zéro de la limite, à {time}. Les dix mille mesures les plus récentes sont retenues jusque-là, y compris pendant un redémarrage. Les mesures plus anciennes sont abandonnées et, en règle générale, perdues. Celles qui sont retenues comptent dans le quota du jour où elles sont envoyées.\n\nPour éviter que cela se reproduise, envoyez moins de mesures (sous Configurer, augmentez « Nombre minimal de secondes entre deux mesures » ou décochez quelques entités) ou passez à une formule au quota plus élevé. Avec un quota plus élevé, l’envoi reprend au bout d’un quart d’heure environ."
     },
     "write_forbidden": {
       "title": "Tag Historian n’accepte pas les données de ce compte",

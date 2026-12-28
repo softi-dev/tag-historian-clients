@@ -284,10 +284,23 @@ def async_clear_not_reached_issue(hass: HomeAssistant, entry: ConfigEntry) -> No
 
 
 @callback
-def async_clear_write_issues(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """A clean write means none of the four problems is still true."""
+def async_clear_daily_quota_issue(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """The time it names has come, or there is room before that."""
+    ir.async_delete_issue(hass, DOMAIN, issue_id(entry, ISSUE_DAILY_QUOTA))
+
+
+@callback
+def async_clear_write_issues(
+    hass: HomeAssistant, entry: ConfigEntry, *, tags: bool = True
+) -> None:
+    """A clean write means none of the four problems is still true.
+
+    Without ``tags`` the one about them stays: a write that is taken in part
+    disproves the other three, which all say that nothing is.
+    """
     for kind in _WRITE_ISSUES:
-        ir.async_delete_issue(hass, DOMAIN, issue_id(entry, kind))
+        if tags or kind != ISSUE_TAG_QUOTA:
+            ir.async_delete_issue(hass, DOMAIN, issue_id(entry, kind))
 
 
 @callback

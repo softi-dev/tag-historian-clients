@@ -73,7 +73,7 @@ class TagHistorianBusyError(TagHistorianConnectionError):
 
 
 class TagHistorianAllowanceError(TagHistorianConnectionError):
-    """A 402 for a day's reading allowance that is used up: it passes at midnight, UTC.
+    """A 402 for a day's reading allowance that is used up: until midnight, UTC, or a larger plan.
 
     What line protocol is told with a 429 and a ``Retry-After``
     (:data:`WriteOutcome.DAILY_QUOTA`), a request with JSON is told with this,

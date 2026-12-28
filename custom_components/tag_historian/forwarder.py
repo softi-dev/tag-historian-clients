@@ -716,6 +716,8 @@ class StateForwarder:
         # over the allowance, not lost to an outage, and is not read back -
         # see :meth:`_forfeit`.
         self._over_allowance = False
+        # Until when it is, by this machine's clock: the time on the card.
+        self._spent_until = 0.0
         self._backfill_task: asyncio.Task[None] | None = None
         self._backfill_running = False
         # The entities a backfill pass has yet to finish with.
@@ -2203,7 +2205,7 @@ class StateForwarder:
         So the watermark moves over it, as over a reading the API refused, and
         no backfill pass reads it back. It was counted as an eviction. The
         held buffer itself - the newest readings, at most MAX_QUEUE_LENGTH -
-        is still sent when the allowance resets, as it always was.
+        is still sent when there is room again, as it always was.
         """
         self._acknowledge([item])
 
@@ -2980,14 +2982,12 @@ class StateForwarder:
         for mark in taken:
             self.loss.mark_taken(mark)
         self._over_allowance = False
-        self._unavailable_since = None
+        self._open_again()
         if refused:
             self._refuse_marks(refused, "the clock of this machine is ahead of Tag Historian's")
         elif not self.stats.refused_tags:
-            # As after a clean batch. But that there is room for every tag is
-            # not what a mark shows.
+            # As after a clean batch.
             self.stats.last_error = ""
-            self._repairs.async_clear_write_issues(self.hass, self.entry)
         self.save_loss()
         return bool(taken)
 
@@ -3821,6 +3821,7 @@ class StateForwarder:
     def _allowance_spent(self, why: str, left: int, retry_after: int) -> None:
         """Nothing more is taken today, which has so many seconds left."""
         self.stats.last_error = why
+        self._spent_until = dt_util.utcnow().timestamp() + left
         self._repairs.async_raise_daily_quota_issue(self.hass, self.entry, left)
         self._writes_failing()
         self._pause(_answered_wait(retry_after))
@@ -3838,6 +3839,18 @@ class StateForwarder:
         )
         self._writes_failing()
         self._pause(_answered_wait(retry_after))
+
+    def _open_again(self, *, every_tag: bool = False) -> None:
+        """What was sent has been looked at reading by reading, so nothing is closed any more.
+
+        An issue that outlives its cause teaches people to ignore the repairs
+        panel: a card that says that no reading is taken goes, also where some
+        of the batch were refused. The one about the tags does when there is
+        room for ``every_tag``, which only a clean batch shows.
+        """
+        self._unavailable_since = None
+        self._spent_until = 0.0
+        self._repairs.async_clear_write_issues(self.hass, self.entry, tags=every_tag)
 
     def _handle_result(self, result: WriteResult, batch: list[Queued]) -> None:
         # Set before anything below can requeue and evict: only "today's
@@ -3866,10 +3879,7 @@ class StateForwarder:
             self.stats.sent += len(batch)
             self.stats.last_error = ""
             self.stats.refused_tags = []
-            self._unavailable_since = None
-            # An issue that outlives its cause teaches people to ignore the
-            # repairs panel, so a clean 204 clears every write-path issue.
-            self._repairs.async_clear_write_issues(self.hass, self.entry)
+            self._open_again(every_tag=True)
             self._writes_going_through()
             return
 
@@ -3903,6 +3913,7 @@ class StateForwarder:
             self.stats.dropped_quota += refused
             self.stats.refused_tags = result.skipped_tags
             self.stats.last_error = result.message
+            self._open_again()
             self._repairs.async_raise_tag_quota_issue(
                 self.hass, self.entry, result.skipped_tags, refused
             )
@@ -3919,7 +3930,7 @@ class StateForwarder:
             refused = self._count_ahead(result, batch) + self._count_other(result)
             self.stats.sent += max(0, len(batch) - refused)
             self.stats.last_error = result.message
-            self._unavailable_since = None
+            self._open_again()
             if result.outcome is WriteOutcome.PARTIAL_REFUSED:
                 self._writes_going_through()
             return
@@ -4230,13 +4241,14 @@ class StateForwarder:
         asks. That is up to a day, and who moves to a larger plan meanwhile has
         room at once. So the wait is over as soon as the account has any.
 
-        Called with every poll, not only when a number has changed. The plan
-        may be a minute newer here than where readings are taken: the reading
-        sent now is then refused once more, and the next poll, a quarter of an
-        hour later, shows the very same numbers.
+        Called with every poll, not only when a number has changed. The first
+        one that shows room may come while a batch that is then refused is on
+        its way, and the next one, a quarter of an hour later, shows the very
+        same numbers.
         """
         if self._over_allowance and self._paused and quota.readings_left_today:
             self._cancel_timer()
+            self._spent_until = 0.0
             self._on_resume(None)
 
     @callback
@@ -4250,5 +4262,9 @@ class StateForwarder:
         """
         self._unsub_timer = None
         self._paused = False
+        if self._spent_until <= dt_util.utcnow().timestamp() + 1:
+            # The card of a spent allowance says until when. That time has come,
+            # whatever the next write meets.
+            self._repairs.async_clear_daily_quota_issue(self.hass, self.entry)
         if self._sendable():
             self._on_flush_due(None)

@@ -8,22 +8,24 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
+from pytest_homeassistant_custom_component.common import async_capture_events
 
 from custom_components.tag_historian import forwarder as forwarder_module
 from custom_components.tag_historian import repairs
 from custom_components.tag_historian.api import (
     TagHistorianAllowanceError,
+    TagHistorianConnectionError,
     WriteOutcome,
     WriteResult,
 )
-from custom_components.tag_historian.const import DOMAIN, ISSUE_DAILY_QUOTA
+from custom_components.tag_historian.const import DOMAIN, ISSUE_DAILY_QUOTA, MAX_QUEUE_LENGTH
 
 from .conftest import STUB_QUOTA, make_client
 from .test_init import CLIENT_PATH, make_entry
@@ -202,13 +204,13 @@ class Spent(Server):
 
 
 MAY_BE_LOST = {
-    "de": "werden die ältesten verworfen und können verloren gehen",
-    "en": "the oldest are dropped and may be lost",
-    "es": "las más antiguas se descartan y pueden perderse",
-    "fr": "les plus anciennes sont abandonnées et peuvent être perdues",
-    "pt": "as mais antigas são descartadas e podem se perder",
-    "pt-BR": "as mais antigas são descartadas e podem se perder",
-    "sv": "kastas de äldsta och kan gå förlorade",
+    "de": "Ältere werden verworfen und gehen in der Regel verloren",
+    "en": "Older ones are dropped and, as a rule, lost",
+    "es": "Las anteriores se descartan y, por lo general, se pierden",
+    "fr": "Les mesures plus anciennes sont abandonnées et, en règle générale, perdues",
+    "pt": "As anteriores são descartadas e, em geral, se perdem",
+    "pt-BR": "As anteriores são descartadas e, em geral, se perdem",
+    "sv": "Äldre kastas och går i regel förlorade",
 }
 
 
@@ -216,7 +218,7 @@ MAY_BE_LOST = {
 async def test_what_is_dropped_while_the_allowance_is_spent_may_be_lost(
     hass: HomeAssistant, started, recorder, freezer, monkeypatch, restart: bool
 ) -> None:
-    """ "the oldest are dropped and may be lost": the card of a spent allowance.
+    """ "Older ones are dropped and, as a rule, lost": the card of a spent allowance.
 
     Until 2026.17.0 it said that they were read back from the recorder and arrived
     after all. None are, and after a restart meanwhile some.
@@ -252,6 +254,99 @@ async def test_what_is_dropped_while_the_allowance_is_spent_may_be_lost(
     for language, words in MAY_BE_LOST.items():
         said = json.loads((texts / f"{language}.json").read_text(encoding="utf-8"))
         assert words in said["issues"]["daily_quota_exceeded"]["description"], language
+
+
+TEN_THOUSAND = {
+    "de": "Die neuesten zehntausend Messwerte",
+    "en": "The newest ten thousand readings",
+    "es": "Las diez mil mediciones más recientes",
+    "fr": "Les dix mille mesures les plus récentes",
+    "pt": "As dez mil leituras mais recentes",
+    "pt-BR": "As dez mil leituras mais recentes",
+    "sv": "De senaste tio tusen mätvärdena",
+}
+
+
+def test_the_card_of_a_spent_allowance_names_what_there_is() -> None:
+    """How many readings are held, and the box to change by the name it has on the screen."""
+    assert MAX_QUEUE_LENGTH == 10_000, "the card says ten thousand, in words"
+    texts = Path(repairs.__file__).parent / "translations"
+    assert {path.stem for path in texts.glob("*.json")} == set(TEN_THOUSAND)
+    for language, words in TEN_THOUSAND.items():
+        said = json.loads((texts / f"{language}.json").read_text(encoding="utf-8"))
+        card = said["issues"]["daily_quota_exceeded"]["description"]
+        assert words in card, language
+        assert said["options"]["step"]["select"]["data"]["min_interval"] in card, language
+
+
+@pytest.mark.parametrize("reloaded", [False, True])
+@pytest.mark.parametrize("answer", ["none", "busy", "partly"])
+async def test_the_card_of_a_spent_allowance_does_not_outlive_the_time_it_names(
+    hass: HomeAssistant, freezer, answer: str, reloaded: bool
+) -> None:
+    """ "until the limit resets at {time}": after that it is not so, whatever the next write meets."""
+    freezer.move_to(datetime(2026, 12, 28, 23, 0, tzinfo=UTC))
+    limit = STUB_QUOTA.measurements_per_day_limit
+    client = make_client(quota=dataclasses.replace(STUB_QUOTA, measurements_today=limit))
+    client.async_write.return_value = WriteResult(WriteOutcome.DAILY_QUOTA, retry_after=3570)
+    entry = make_entry(hass, [POWER], min_interval=0)
+    issues, card = ir.async_get(hass), (DOMAIN, repairs.issue_id(entry, ISSUE_DAILY_QUOTA))
+    with patch(CLIENT_PATH, return_value=client):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        hass.states.async_set(POWER, "10")
+        await wait(hass, freezer, 3480)
+        assert issues.async_get_issue(*card) is not None
+        if answer == "none":
+            client.async_write.side_effect = TagHistorianConnectionError("no route to host")
+            client.async_get_quota.side_effect = TagHistorianConnectionError("no route to host")
+        else:
+            client.async_write.return_value = {
+                "busy": WriteResult(WriteOutcome.BACK_PRESSURE, retry_after=30),
+                "partly": WriteResult(
+                    WriteOutcome.PARTIAL_TAG_QUOTA, skipped_tags=["one"], dropped_points=1
+                ),
+            }[answer]
+        if reloaded:
+            assert await hass.config_entries.async_reload(entry.entry_id)
+        await wait(hass, freezer, 180)
+        assert issues.async_get_issue(*card) is None
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_with_a_larger_allowance_a_reload_sends_at_once(hass: HomeAssistant, freezer) -> None:
+    """ "or at once if you reload the integration": the README's table of what can go wrong.
+
+    What is left to somebody who has switched off polling for it, too: then nobody looks at the plan.
+    """
+    freezer.move_to(T0)
+    limit = STUB_QUOTA.measurements_per_day_limit
+    client = make_client(quota=dataclasses.replace(STUB_QUOTA, measurements_today=limit))
+    client.async_write.return_value = WriteResult(WriteOutcome.DAILY_QUOTA, retry_after=36000)
+    entry = make_entry(hass, [POWER], min_interval=0)
+    hass.config_entries.async_update_entry(entry, pref_disable_polling=True)
+    issues, card = ir.async_get(hass), (DOMAIN, repairs.issue_id(entry, ISSUE_DAILY_QUOTA))
+    with patch(CLIENT_PATH, return_value=client):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        hass.states.async_set(POWER, "10")
+        await wait(hass, freezer, 30)
+        client.async_get_quota.return_value = dataclasses.replace(
+            STUB_QUOTA, measurements_today=limit, measurements_per_day_limit=2 * limit
+        )
+        client.async_write.return_value = WriteResult(WriteOutcome.OK)
+        await wait(hass, freezer, 3600)
+        assert client.async_write.await_count == 1
+        assert issues.async_get_issue(*card) is not None
+
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await wait(hass, freezer, 10)
+        written = [call.args[0] for call in client.async_write.await_args_list]
+        assert written[0] in "\n".join(written[1:]), "the reading that was held"
+        assert issues.async_get_issue(*card) is None
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
 
 
 STARTS_AGAIN = {
@@ -291,7 +386,7 @@ async def test_with_a_larger_allowance_sending_starts_again_within_a_quarter_of_
         assert client.async_get_quota.await_count >= 12, "but looks every quarter of an hour"
         assert issues.async_get_issue(*card) is not None
 
-        # A larger plan. Where readings are taken it is not known at once: refused once more.
+        # A larger plan. Should it be refused all the same, it waits for the next look.
         client.async_get_quota.return_value = dataclasses.replace(
             STUB_QUOTA, measurements_today=limit, measurements_per_day_limit=limit + 1000
         )
@@ -319,23 +414,38 @@ async def test_with_a_larger_allowance_sending_starts_again_within_a_quarter_of_
 async def test_a_mark_that_waits_for_the_allowance_goes_as_soon_as_there_is_room(
     hass: HomeAssistant, account: Account, chosen, freezer
 ) -> None:
-    """A mark goes in front of the readings, and waits for the allowance as they do."""
+    """A mark goes in front of the readings, and waits for the allowance as they do.
+
+    Meanwhile it is tried every quarter of an hour. The card stands there all that
+    time: taken away and put back, it would come back to who has chosen to ignore it.
+    """
     freezer.move_to(T0)
     account.line = {DOOR}
     stood(hass, DOOR, "off", timedelta(minutes=5))
     entry = await chosen(DOOR)
     await wait(hass, freezer, 60)
-    spent = True
+    tried: list[int] = []
 
     async def no_room(_readings) -> None:
-        if spent:
+        tried.append(1)
+        if account.spent:
             raise TagHistorianAllowanceError("spent")
 
     account.before_a_mark = no_room
+    account.spent = True
     lost = await lose(hass, DOOR)
     await wait(hass, freezer, 320)
+    issues, card = ir.async_get(hass), (DOMAIN, repairs.issue_id(entry, ISSUE_DAILY_QUOTA))
+    assert issues.async_get_issue(*card) is not None
+    changes = async_capture_events(hass, ir.EVENT_REPAIRS_ISSUE_REGISTRY_UPDATED)
+    await wait(hass, freezer, 2000)
+    assert len(tried) >= 3
     assert account.marks == []
-    spent = False
+    assert issues.async_get_issue(*card) is not None
+    assert [change.data for change in changes if change.data["action"] == "remove"] == []
+
+    account.spent = False
     entry.runtime_data.forwarder.async_quota_read(STUB_QUOTA)
     await wait(hass, freezer, 5)
     assert [at for _, _, at in account.marks] == [lost]
+    assert issues.async_get_issue(*card) is None
