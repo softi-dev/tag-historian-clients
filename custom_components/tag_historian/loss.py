@@ -105,6 +105,9 @@ class Mark:
     # The value it was sent last, and the unit that was in.
     value: float
     unit: str | None = None
+    # Whether the entity has had a state again since. The next time it has none is
+    # another loss, also when nobody can say yet what was sent of it in between.
+    over: bool = False
     # How many times it was refused, and before when it is not tried again.
     refusals: int = 0
     not_before: float = float("-inf")
@@ -215,27 +218,29 @@ class LossWatch:
             found = saved.get(key) if isinstance(saved, dict) else None
             return found if isinstance(found, list) else []
 
-        def readings(key: str) -> list[tuple[str, LastReading]]:
-            """Those of the entities that it knows, as far as they can be read."""
+        def readings(key: str) -> list[tuple[str, LastReading, list[Any]]]:
+            """Those of the entities that it knows, as far as they can be read, and what else is said of each."""
             return [
-                (entity_id, reading)
+                (entity_id, reading, row[4:])
                 for row in rows(key)
                 if isinstance(row, list)
                 and row
                 and (entity_id := renamed.get(str(row[0]), str(row[0]))) in known
-                and (reading := _reading(row[1:])) is not None
+                and (reading := _reading(row[1:4])) is not None
             ]
 
         def marks(key: str) -> list[Mark]:
             return [
-                Mark(entity_id, int(reading.stamp), reading.value, reading.unit)
-                for entity_id, reading in readings(key)
+                Mark(entity_id, int(reading.stamp), reading.value, reading.unit, over=over == [True])
+                for entity_id, reading, over in readings(key)
             ]
 
         # Until it is answered anew: it may be a while before it can be asked.
         self.tags = frozenset(map(str, rows("tags")))
         # Of one in _left Tag Historian is asked: somebody else may send it now.
-        self._last.update(row for row in readings("last") if row[0] in selected)
+        self._last.update(
+            (entity_id, reading) for entity_id, reading, _ in readings("last") if entity_id in selected
+        )
         self.stands.restore(saved, renamed, selected)
         self._marked.update((mark.entity_id, mark) for mark in marks("marked"))
         waiting = marks("marks")
@@ -252,7 +257,7 @@ class LossWatch:
         """What the next run needs to know. Next to nothing, where there is no production line."""
 
         def rows(marks: Iterable[Mark]) -> list[list[Any]]:
-            return [[mark.entity_id, mark.at, mark.value, mark.unit] for mark in marks]
+            return [[mark.entity_id, mark.at, mark.value, mark.unit, mark.over] for mark in marks]
 
         return {
             "tags": sorted(self.tags),
@@ -279,6 +284,8 @@ class LossWatch:
             if state is None or is_missing_state(state.state):
                 since = now if state is None else state.last_changed
                 self._lost[entity_id] = since.timestamp()
+            else:
+                self._has_a_state(entity_id)
         self._lost.update(dict.fromkeys(self._left, now.timestamp()))
         self._unsub_started = async_at_started(self.hass, self._on_started)
 
@@ -312,6 +319,7 @@ class LossWatch:
             if since is not None and self._started is not None and self._last.get(entity_id):
                 # Its time may have been up unseen: a machine that slept.
                 self._consider(entity_id, since, at.timestamp())
+            self._has_a_state(entity_id)
         elif entity_id not in self._lost:
             self._lost[entity_id] = at.timestamp()
             self._started_by(at.timestamp())
@@ -319,6 +327,12 @@ class LossWatch:
                 # One that runs is due before this one's time is up. All of
                 # them may go at once, with the one thing they come through.
                 self._look_in(LOST_SECONDS)
+
+    def _has_a_state(self, entity_id: str) -> None:
+        mark = self._marked.get(entity_id)
+        if mark is not None and not mark.over:
+            mark.over = True
+            self._forwarder.save_loss()
 
     @callback
     def sends(self, entity_id: str, state: State, value: float) -> None:
@@ -360,6 +374,14 @@ class LossWatch:
         self.stands.lost(mark.entity_id, mark.at)
         if mark.entity_id in self._marked:
             self._tell_of(mark.entity_id, lost=True)
+
+    @callback
+    def passed(self, stamp: float) -> None:
+        """A mark is not sent any more, and Tag Historian does not have it: a newer reading of its tag goes.
+
+        ``stamp`` is of when that is. Until then it was lost, and nobody has been told.
+        """
+        self.stands.known_since = max(self.stands.known_since, stamp)
 
     def _tell_of(self, entity_id: str, *, lost: bool) -> None:
         """For the diagnostic sensor. Another list each time: Home Assistant keeps the one it was given."""
@@ -440,13 +462,22 @@ class LossWatch:
         mark = self._marked.get(entity_id)
         if mark is None:
             return False
-        last = self._last.get(entity_id)
-        # One from after the mark may have been let go of, by a full buffer.
-        return (
-            last is None
-            or last.stamp <= mark.at
-            or not self._forwarder.holds(entity_id, mark.at)
-        )
+        if entity_id in self._last:
+            last = self._last[entity_id]
+            if last is None or last.stamp > mark.at:
+                # It may have been let go of, by a full buffer. Of a meter that is all
+                # there is to go by: what one says is not kept in _last.
+                return not self._forwarder.holds(entity_id, mark.at)
+        return True
+
+    def _is_said(self, entity_id: str, now: float) -> bool:
+        """Whether all there is to say of one without a state is said: it is a meter, or marked."""
+        if self._last.get(entity_id, ...) is None and is_meter(
+            entity_id, self._attributes_of(entity_id)
+        ):
+            return True
+        stands = self.stands.at(entity_id, now)
+        return stands is not None and stands[1] is None
 
     @callback
     def _on_look(self, _now: object) -> None:
@@ -467,6 +498,13 @@ class LossWatch:
                 self._is_back(entity_id, stands[0])
         if self.tags and self._forwarder.wire_free:
             self.stands.compare(now, self._lost)
+            for entity_id in self.stands.unsaid:
+                if entity_id in self._lost and self._is_said(entity_id, now):
+                    # It has no state to send, and is not to be marked, or stands
+                    # as lost already: there is nothing to say of it until it is
+                    # back. All the others are as they were, and that is not
+                    # kept back for this one.
+                    self.stands.let_be(entity_id)
         waits = [LOOK_SECONDS] if self._marked or self.stands.unsaid else []
         if (coming := self.stands.next_in(now)) is not None:
             waits.append(coming)
@@ -483,14 +521,18 @@ class LossWatch:
             )
         for entity_id, mark in list(self._marked.items()):
             if entity_id not in self._lost and self.stands_lost(entity_id):
-                self._forwarder.send_present(entity_id, after=mark.at)
+                self.stands.send_present(entity_id, now, after=mark.at)
         self._forwarder.try_marks()
         self._look_in(min(waits, default=None))
 
     def _consider(self, entity_id: str, since: float, now: float) -> float | None:
         """Mark one that has been lost since then, if its time is up. When to look at it again, if at all."""
-        if not self._is_wanted(entity_id) or self.stands_lost(entity_id):
+        if not self._is_wanted(entity_id):
             return None
+        if self.stands_lost(entity_id) and not self._marked[entity_id].over:
+            return None
+        if entity_id not in self._last and is_meter(entity_id, self._attributes_of(entity_id)):
+            self._last[entity_id] = None  # before Tag Historian is asked what it has of it
         if self._last.get(entity_id, ...) is None:
             return None
         started = self._started or 0.0
@@ -499,16 +541,15 @@ class LossWatch:
         unknown_since = since if since > started else min(begins, self._before)
         if (left := unknown_since + LOST_SECONDS - now) > 0:
             return left
+        if entity_id in self._left and self._forwarder.holds(entity_id, float("-inf")):
+            # The last of it is still to go. Nor is Tag Historian asked before
+            # that what it has: it may have it as lost, and be told otherwise by it.
+            return LOOK_SECONDS
         if (left := started + SETTLE_SECONDS - now) > 0:
             self.unknown[entity_id] = begins
             return left
-        if entity_id in self._left and self._forwarder.holds(entity_id, float("-inf")):
-            return LOOK_SECONDS  # the last of it is still to go
         if entity_id in self._last:
             self._mark(entity_id, begins)
-        elif is_meter(entity_id, self._attributes_of(entity_id)):
-            self._last[entity_id] = None
-            return None
         else:
             self.unknown[entity_id] = begins
         return LOOK_SECONDS

@@ -2748,6 +2748,10 @@ class StateForwarder:
         targets.update(self._target(entity_id) for entity_id in self._trailing)
         return {entity_id for entity_id in self._entity_ids if self._target(entity_id) in targets}
 
+    def is_newer(self, entity_id: str, stamp: float) -> bool:
+        """Whether a state of then is newer than all that Tag Historian has of the entity."""
+        return math.floor(stamp) > self._acked.get(self._name_of(entity_id), -math.inf)
+
     def was_ahead(self, entity_id: str, stamp: float) -> bool:
         """Whether its reading of then was refused for being ahead of Tag Historian's clock."""
         return self._was_ahead(self._name_of(entity_id), stamp)
@@ -2759,31 +2763,36 @@ class StateForwarder:
             self._send_held(entity_id, self._trailing[entity_id][0].last_updated)
 
     @callback
-    def send_present(self, entity_id: str, *, after: float) -> None:
-        """An entity that is marked as lost has a state, and nothing says so: that state goes.
+    def send_present(self, entity_id: str, *, after: float) -> bool:
+        """An entity has a state its tag does not stand at, and nothing says so: that state goes.
 
-        It came back while no one listened, and the recorder gave nothing for
-        it, or there is none. Its state goes with the time it took it - or with
-        the time it is, where it was in that state before the mark: so it is
-        with one that has taken the place of the one that is lost.
+        One that was lost came back while no one listened, and the recorder gave
+        nothing for it, or there is none. Or its last reading was not taken. Its
+        state goes with the time it took it - or with the time it is, where it was
+        in that state before ``after``, the second its tag stands at something else
+        from: so it is with one that has taken the place of the one that is lost.
 
-        Not while the recorder may yet give it. It is asked for again.
+        Not while the recorder may yet give it. It is asked for again. Whether it
+        goes.
         """
         if entity_id not in self._entity_ids or self._closed or self._stopping:
-            return
+            return False
         if self._in_doubt or self._reading_back:
-            return
+            return False
         state = self._present_state(entity_id)
         value = None if state is None else state_to_value(state.state, state.domain)
         if state is None or value is None:
-            return
+            return False
         since, now = state.last_updated, dt_util.utcnow()
-        if not after < since.timestamp() <= now.timestamp():
+        # From the next second on: one of the very second of the mark does not say
+        # that it is back (LossWatch._is_back), and would be sent again for ever.
+        if not after + 1 <= since.timestamp() <= now.timestamp():
             since = now  # or it took that state by a clock that was ahead
-            if since.timestamp() <= after:
-                return  # the clock was put back
+            if since.timestamp() < after + 1:
+                return False  # the clock was put back
         self._last_sent[entity_id] = since
         self._enqueue(State(entity_id, state.state, state.attributes, last_updated=since), value)
+        return True
 
     @callback
     def save_loss(self) -> None:
@@ -2894,9 +2903,10 @@ class StateForwarder:
         and one that was cut off on its way may have gone past them before a
         crash, which put them back.
         """
-        self._marks = [
-            mark for mark in self._marks if passed.get(self._target(mark.entity_id), 0.0) < mark.at
-        ]
+        for mark in self.forget_marks(
+            lambda mark: passed.get(self._target(mark.entity_id), 0.0) >= mark.at
+        ):
+            self.loss.passed(passed[self._target(mark.entity_id)])
 
     def _beside_the_marks(self) -> int | None:
         """Where the oldest reading is that waits for no mark, in what is sent next. None for none."""
@@ -3545,6 +3555,12 @@ class StateForwarder:
             if stamp > self._acked.get(entity_id, float("-inf")):
                 self._acked[entity_id] = stamp
             self.loss.taken(self._recorded_as(entity_id), stamp)
+        for entity_id in self._entity_ids:
+            at = (newest or {}).get(tag_name_for_entity(self._tag_of(entity_id)))
+            if at is not None and at > now:
+                # By a clock that is behind, as after a power cut. Once that is
+                # right, the tag stands at this and not at what is sent meanwhile.
+                self.loss.taken(self._recorded_as(entity_id), at)
         # To the second, which may be the mark's own: past it is the next one.
         self._let_marks_go({self._target(name): stamp - 1 for name, stamp in stored.items()})
         for entity_id, (stamp, _sent_as, _count) in doubt.items():

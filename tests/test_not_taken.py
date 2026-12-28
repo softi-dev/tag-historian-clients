@@ -13,6 +13,7 @@ nothing is said (stands.py).
 # ruff: noqa: F811
 from __future__ import annotations
 
+import json
 import os
 import random
 from datetime import datetime, timedelta
@@ -196,6 +197,70 @@ async def test_while_the_clock_is_wrong_it_is_tried_ever_more_seldom_and_nothing
     assert clock.signs_refused == 0, "it knows without asking"
     assert 45 <= account.requests - asked <= 60, "four an hour"
     assert why_not(hass) == lacks(RUNNING)
+
+
+@pytest.mark.parametrize("then", ["a word", "marked already", "a meter"])
+async def test_one_there_is_nothing_more_to_say_of_keeps_nobody_from_saying_the_rest(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, clock: Clock, freezer, then: str
+) -> None:
+    """Its last reading was refused, and it has no other: the line would not be known until it has."""
+    of = BOTTLES if then == "a meter" else RUNNING
+    account.line |= {of}
+    await minutes(hass, freezer, 3)
+    if then == "marked already":
+        await lose(hass, of)
+        await wait(hass, freezer, 400)
+        assert account.shown(of) == LOST
+    clock.jumps(hass, timedelta(minutes=30))
+    await change(hass, of, 5121 if then == "a meter" else "on")
+    await wait(hass, freezer, 20)
+    await change(hass, of, "starting" if then == "a word" else "unavailable")
+    await wait(hass, freezer, 20)
+    clock.is_put_right(hass)
+    await wait(hass, freezer, 120)
+    account.signs.clear()
+    await minutes(hass, freezer, 20)
+    assert len(account.signs) >= 18
+    assert why_not(hass) == ""
+
+
+async def test_back_with_a_word_for_a_state_it_keeps_nobody_either(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    await lose(hass, RUNNING)
+    await wait(hass, freezer, 400)
+    await change(hass, RUNNING, "starting")
+    account.signs.clear()
+    await minutes(hass, freezer, 20)
+    assert len(account.signs) >= 19
+    assert account.shown(RUNNING) == LOST
+
+
+async def test_what_is_not_known_of_a_tag_is_not_known_after_a_restart_either(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer, hass_storage
+) -> None:
+    """Killed, and started by a clock that is behind: the tag stands at a reading that nobody here knows.
+
+    Nor does the run after that one. It has no more to go by than what was saved.
+    """
+    await change(hass, RUNNING, "on")
+    await wait(hass, freezer, 400)
+    await change(hass, RUNNING, "off")
+    await wait(hass, freezer, 5)
+    await crash(hass, line, hass_storage)
+    behind = timedelta(minutes=30)
+    freezer.move_to(dt_util.utcnow() - behind)
+    await lose(hass, RUNNING)
+    await on(hass, line, freezer)
+    await wait(hass, freezer, 10)
+    await change(hass, RUNNING, "on")
+    await wait(hass, freezer, 300)
+    await off(hass, line)
+    json.dumps(_saved(hass_storage), allow_nan=False)
+    freezer.tick(behind)
+    await on(hass, line, freezer)
+    await wait(hass, freezer, 130)
+    assert account.shown(RUNNING) == 1.0
 
 
 async def test_what_no_line_goes_by_is_as_it_was(

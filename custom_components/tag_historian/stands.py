@@ -47,6 +47,8 @@ AGAIN_MOST_SECONDS = 15 * 60
 # this is refused.
 KEPT_SECONDS = 11 * 60
 KEPT_MOST = 50
+# In the file: a reading of a value that is not known. There is no number for it.
+NOT_KNOWN = "?"
 
 
 @dataclass
@@ -61,6 +63,11 @@ class _Unsaid:
     not_before: float = float("-inf")
 
 
+def _is_known(value: float | None) -> bool:
+    """Whether what a tag was told is known here. None is: that is the mark that it is lost."""
+    return value is None or not math.isnan(value)
+
+
 class Standing:
     """What Tag Historian has of each entity, by the ids they are selected under."""
 
@@ -72,7 +79,8 @@ class Standing:
         self._forwarder = forwarder
         self._wanted = wanted
         # The last few things each tag was told, by the second they are of: a value,
-        # or None for the mark that it is lost. Missing: that is not known.
+        # or None for the mark that it is lost, or nan where it is not known here
+        # what it was. Missing: nothing is known of it.
         self._told: dict[str, list[tuple[int, float | None]]] = {}
         # Those whose tag stands at something else than they do, and from when on
         # all the others stand right.
@@ -100,7 +108,9 @@ class Standing:
             ]
 
         for entity_id, (at, value) in rows("told", 3):
-            if all(n is None or (isinstance(n, int | float) and math.isfinite(n)) for n in (at, value)):
+            if value == NOT_KNOWN and isinstance(at, int):
+                insort(self._told.setdefault(entity_id, []), (at, math.nan), key=itemgetter(0))
+            elif all(n is None or (isinstance(n, int | float) and math.isfinite(n)) for n in (at, value)):
                 insort(self._told.setdefault(entity_id, []), (int(at or 0), value), key=itemgetter(0))
         for entity_id, (again,) in rows("unsaid", 2):
             self._unsaid[entity_id] = _Unsaid(again=bool(again))
@@ -108,7 +118,7 @@ class Standing:
     def saved(self) -> dict[str, Any]:
         return {
             "told": [
-                [entity_id, at, value]
+                [entity_id, at, value if _is_known(value) else NOT_KNOWN]
                 for entity_id, told in self._told.items()
                 if self._wanted(entity_id)
                 for at, value in told
@@ -122,15 +132,16 @@ class Standing:
 
     @callback
     def taken(self, entity_id: str, stamp: float, value: float | None) -> None:
-        """Tag Historian has a reading of it from ``stamp``. None: of what value is not known."""
+        """Tag Historian has a reading of it from ``stamp``. None: of what value is not known.
+
+        So it is after Home Assistant was killed. It is asked then for the time of
+        the newest reading of each, and that one need not be in what was saved.
+        """
         at = math.floor(stamp)
         if value is not None:
             self._tell(entity_id, at, value)
-        elif told := self._told.pop(entity_id, None):
-            # Nor, then, what the tag stands at, unless that was known already.
-            known = any(second == at for second, _ in told)
-            if told := [one for one in told if known or one[0] > at]:
-                self._told[entity_id] = told
+        elif all(second != at for second, _ in self._told.get(entity_id, ())):
+            self._tell(entity_id, at, math.nan)
 
     @callback
     def lost(self, entity_id: str, at: int) -> None:
@@ -159,13 +170,20 @@ class Standing:
             self._forwarder.save_loss()
 
     @callback
+    def let_be(self, entity_id: str) -> None:
+        """There is no more to say of it as it is now. Nothing said of the others waits for it."""
+        self._unsaid.pop(entity_id, None)
+
+    @callback
     def assume(self, entity_id: str, stamp: float, value: float) -> None:
         """A line goes by it from now on, and nothing is known of its tag: it has the state of ``stamp``.
 
         Tag Historian has the tag, so something of the entity has been sent, and it
         has sent nothing since this started. Not so if that state was refused.
         """
-        if self._forwarder.was_ahead(entity_id, stamp):
+        if self._forwarder.was_ahead(entity_id, stamp) or (
+            entity_id not in self._told and self._forwarder.is_newer(entity_id, stamp)
+        ):
             self.not_taken(entity_id)
         elif entity_id not in self._told and entity_id not in self._unsaid:
             self._tell(entity_id, math.floor(stamp), value)
@@ -223,18 +241,43 @@ class Standing:
             state = self.hass.states.get(entity_id)
             value = None if state is None else state_to_value(state.state, state.domain)
             if value is None:
+                # A word nothing can be made of. There is nothing to send of it.
+                self.let_be(entity_id)
                 continue
+            stands, since = self.at(entity_id, now), state.last_updated.timestamp()
+            is_newer = self._forwarder.is_newer(entity_id, since)
+            if stands is not None and stands[0] == math.floor(since) and not _is_known(stands[1]):
+                # The newest reading Tag Historian has is the one of this very state.
+                stands = stands[0], value
+                self._tell(entity_id, *stands)
             if entity_id in self._told:
-                stands = self.at(entity_id, now)
                 if stands is not None and stands[1] == value:
                     if self._unsaid.pop(entity_id, None) is not None:
                         self.known_since = max(self.known_since, stands[0])
                     continue
                 self._unsaid.setdefault(entity_id, _Unsaid())
-            unsaid = self._unsaid.get(entity_id)
-            if unsaid is None or not unsaid.again or now < unsaid.not_before:
-                continue
+            if entity_id in self._unsaid and self._unsaid[entity_id].again:
+                # With the time it took that state. But where that was refused, for a
+                # clock that is ahead, the tag would stand at the other one until that
+                # time has come: then with the time it is. Of one that stands as lost
+                # nothing untrue is said meanwhile.
+                after = stands[0] if stands is not None else -math.inf if is_newer else now - 1
+                if self._forwarder.was_ahead(entity_id, since) and (stands is None or stands[1] is not None):
+                    after = now - 1
+                self.send_present(entity_id, now, after=after)
+
+    @callback
+    def send_present(self, entity_id: str, now: float, *, after: float) -> None:
+        """Its tag stands at something else from the second ``after``: send the state it is in.
+
+        Not again before some time has passed, whatever became of it: nothing is
+        to be sent over and over.
+        """
+        unsaid = self._unsaid.get(entity_id, _Unsaid())
+        if now < unsaid.not_before:
+            return
+        if self._forwarder.send_present(entity_id, after=after):
             wait = min(AGAIN_SECONDS * 2 ** min(unsaid.tries, 10), AGAIN_MOST_SECONDS)
             unsaid.tries += 1
             unsaid.not_before = now + wait
-            self._forwarder.send_present(entity_id, after=now - 1)
+            self._unsaid[entity_id] = unsaid
