@@ -464,13 +464,13 @@ class LossWatch:
         mark = self._marked.get(entity_id)
         if mark is None:
             return False
-        if entity_id in self._last:
-            last = self._last[entity_id]
-            if last is None or last.stamp > mark.at:
-                # It may have been let go of, by a full buffer. Of a meter that is all
-                # there is to go by: what one says is not kept in _last.
-                return not self._forwarder.holds(entity_id, mark.at)
-        return True
+        last = self._last.get(entity_id)
+        if last is not None and last.stamp <= mark.at:
+            return True
+        # It may have been let go of, by a full buffer. Of a meter that is all there
+        # is to go by: what one says is not kept in _last. Nor is it from one run to
+        # the next, of one no line goes by any more.
+        return not self._forwarder.holds(entity_id, mark.at)
 
     def _is_said(self, entity_id: str, now: float) -> bool:
         """Whether all there is to say of one without a state is said: it is a meter, or marked."""

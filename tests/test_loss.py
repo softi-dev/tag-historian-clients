@@ -975,6 +975,29 @@ async def test_chosen_again_after_a_change_in_the_second_of_its_mark_its_state_g
     assert len([row for row in account.fresh if row[0] == RUNNING]) <= 2
 
 
+@pytest.mark.parametrize("goes_by_it", [True, False])
+async def test_back_and_not_sent_yet_a_reload_does_not_send_it_twice(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer, goes_by_it: bool
+) -> None:
+    """Also when no line goes by it any more: that is no longer kept of it then."""
+    await lose(hass, RUNNING)
+    await wait(hass, freezer, 400)
+    assert account.shown(RUNNING) == LOST
+    if not goes_by_it:
+        account.line = {SPEED, HALL}
+        await wait(hass, freezer, 60)
+    account.settle()
+    account.down = True
+    await change(hass, RUNNING, "off")
+    back = second()
+    for selection in ([*LINE], [RUNNING, SPEED, HALL], [RUNNING, SPEED]):
+        await select(hass, line, *selection)
+        await wait(hass, freezer, 40)
+    account.down = False
+    await minutes(hass, freezer, 20)
+    assert [row for row in account.fresh if row[0] == RUNNING] == [(RUNNING, 0.0, back)]
+
+
 @pytest.mark.parametrize("recorded", [True, False])
 @pytest.mark.parametrize("changed", [True, False])
 @pytest.mark.parametrize("connected", [True, False])
