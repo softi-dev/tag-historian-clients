@@ -547,7 +547,9 @@ the one from before.
   half a minute after the start.
 - An entity you take out of the selection is marked as well if a line goes by it,
   for nothing says any more what its machine does. When you choose it again, its
-  state is sent at once.
+  state is sent at once and what it did meanwhile is read back from the recorder.
+  Its series stays marked as lost until the first change in that time or, if
+  nothing changed, until you choose it again.
 - A meter or a counter is not marked: what it has counted is as true while nobody
   can read it.
 - An entity that no line goes by is not marked. Its series keeps the last value,
