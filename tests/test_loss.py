@@ -1938,6 +1938,27 @@ async def test_where_marks_alone_do_not_get_through_no_reading_waits_for_them(
     assert told_as_lost(hass) == [RUNNING]
 
 
+async def test_a_mark_is_not_given_up_for_a_reading_that_did_not_get_through(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer
+) -> None:
+    """The mark was refused, and rests. The device is back, and then there is no connection for a while."""
+
+    async def refused(_readings: list[LostReading]) -> None:
+        raise TagHistorianAnsweredError("oops")
+
+    account.before_a_mark = refused
+    gone = await lose(hass, RUNNING)
+    await wait(hass, freezer, 303)
+    account.before_a_mark = None
+    account.down = True
+    await change(hass, RUNNING, "on")
+    back = second()
+    await wait(hass, freezer, 900)
+    account.down = False
+    await wait(hass, freezer, 60)
+    assert account.story(RUNNING)[-2:] == [(LOST, gone), (1.0, back)]
+
+
 @pytest.mark.parametrize("starts", [1, 2])
 @pytest.mark.parametrize("others", [0, 4])
 @pytest.mark.parametrize(

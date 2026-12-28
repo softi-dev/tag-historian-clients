@@ -3173,11 +3173,6 @@ class StateForwarder:
         self._flushing = True
         marks_unanswered, self._answered_since = self._answered_since is not None, None
         batch = self._take(source, beside or 0)
-        if self._marks:
-            newest: dict[str, float] = {}
-            for item in batch:
-                newest[item.encoded_for] = max(item.timestamp, newest.get(item.encoded_for, 0.0))
-            self._let_marks_go(newest)
         # From here until something accounts for it, this batch is the only
         # copy of those readings anywhere.
         self._inflight = batch
@@ -3221,8 +3216,18 @@ class StateForwarder:
 
             self._flushing = False
             sent = self.stats.sent
-            if marks_unanswered and not result.retryable:
-                self._answered_since = True
+            if not result.retryable:
+                if marks_unanswered:
+                    self._answered_since = True
+                if self._marks:
+                    # Not before it is answered for: held again, a reading has
+                    # its mark in front of it again.
+                    newest: dict[str, float] = {}
+                    for item in batch:
+                        newest[item.encoded_for] = max(
+                            item.timestamp, newest.get(item.encoded_for, 0.0)
+                        )
+                    self._let_marks_go(newest)
             self._handle_result(result, batch)
             self._inflight = None
             self._inflight_restored = False
