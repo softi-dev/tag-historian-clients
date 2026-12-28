@@ -76,6 +76,8 @@ class Account(Server):
     def __init__(self, room: int = 100) -> None:
         super().__init__()
         self.limit = room
+        # Its allowance for the day is used up, as it says itself when asked.
+        self.spent = False
         self.refusals = 0
         # The tags its production lines go by, None while it has no line, and how
         # often it then wants to hear that Home Assistant is there.
@@ -200,7 +202,9 @@ class Account(Server):
             STUB_QUOTA,
             tag_limit=self.limit,
             current_tag_count=len(self.tags),
-            measurements_today=len(self.stored),
+            measurements_today=(
+                STUB_QUOTA.measurements_per_day_limit if self.spent else len(self.stored)
+            ),
         )
 
     async def async_say_alive(self, at: datetime) -> AliveAnswer | None:

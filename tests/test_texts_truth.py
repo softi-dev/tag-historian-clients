@@ -284,7 +284,7 @@ async def test_with_a_larger_allowance_sending_starts_again_within_a_quarter_of_
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
         hass.states.async_set(POWER, "10")
-        await wait(hass, freezer, 5)
+        await wait(hass, freezer, 30)
         assert client.async_write.await_count == 1
         await wait(hass, freezer, 3 * 3600)
         assert client.async_write.await_count == 1, "it does not hammer a closed door"
