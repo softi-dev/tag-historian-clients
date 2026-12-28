@@ -4057,7 +4057,14 @@ class StateForwarder:
             if source and source[0] is batch[0]:
                 end = self._front(source)
                 alone = {source[index].entity_id for index in range(end)} == {batch[0].entity_id}
-                if alone and self._error_tries >= SERVER_ERROR_LONE_TRIES and self._held() > end:
+                # What waits for a mark behind it goes no sooner without it.
+                for_a_mark = end < len(source) and end == self._before_a_mark(source)
+                if (
+                    alone
+                    and not for_a_mark
+                    and self._error_tries >= SERVER_ERROR_LONE_TRIES
+                    and self._held() > end
+                ):
                     LOGGER.error(
                         "Tag Historian has answered a reading of %s with an error %s times; "
                         "it is let go of",

@@ -1959,6 +1959,41 @@ async def test_a_mark_is_not_given_up_for_a_reading_that_did_not_get_through(
     assert account.story(RUNNING)[-2:] == [(LOST, gone), (1.0, back)]
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [TagHistorianConnectionError("no route"), TagHistorianBusyError("busy", retry_after=20)],
+    ids=lambda answer: type(answer).__name__,
+)
+async def test_hours_of_errors_and_no_answer_to_the_marks_cost_no_reading(
+    hass: HomeAssistant, account: Account, line: MockConfigEntry, freezer, answer: Exception
+) -> None:
+    """All but one entity's readings wait for the mark, and that one's are answered with an error each time."""
+
+    async def no(_readings: list[LostReading]) -> None:
+        raise answer
+
+    async def broken(_body: str) -> WriteResult:
+        return WriteResult(WriteOutcome.SERVER_ERROR, message="oops")
+
+    account.before_a_mark, account.before = no, broken
+    gone = await lose(hass, RUNNING)
+    await wait(hass, freezer, 303)
+    await change(hass, HALL, 9.5)
+    await wait(hass, freezer, 20)
+    await change(hass, RUNNING, "on")
+    back = second()
+    want = [9.5]
+    for step in range(180):
+        await wait(hass, freezer, 60)
+        want.append(10 + step / 10)
+        await change(hass, HALL, want[-1])
+    account.before_a_mark = account.before = None
+    await wait(hass, freezer, 900)
+    assert [value for name, value, _ in account.readings if name == HALL][-len(want) :] == want
+    assert account.story(RUNNING)[-2:] == [(LOST, gone), (1.0, back)]
+    assert line.runtime_data.forwarder.stats.dropped_quota == 0
+
+
 @pytest.mark.parametrize("starts", [1, 2])
 @pytest.mark.parametrize("others", [0, 4])
 @pytest.mark.parametrize(
