@@ -66,6 +66,9 @@ So the newest reading held back is sent once the interval is up, with its own
 time (:meth:`StateForwarder._hold_trailing`), and the catch-up from the
 recorder does the same (:meth:`StateForwarder._async_backfill_entity`). It is
 still at most one reading per interval.
+Nor is one left on what it was before the full buffer let go of the rest, or
+before the account was refused: the state it is in goes when readings are taken
+again (:meth:`StateForwarder._catch_up`).
 
 And NO ENTITY WAITS FOR ITS NEXT CHANGE to be there at all. Home Assistant says
 nothing of a state that stays, so one chosen a moment ago - at the setup, or
@@ -569,6 +572,12 @@ class StateForwarder:
         # reading Tag Historian does not have; their present state is sent
         # again when there may be room (:meth:`_take_present_states`).
         self._no_room: set[str] = set()
+        # And those that gave a reading up for a reason that passes, with the
+        # time of the last one: the full buffer let go of it (:meth:`_let_go`),
+        # or the account was refused. Until something as new has been answered
+        # for: the state they are in goes when readings are taken again
+        # (:meth:`_catch_up`).
+        self._left_behind: dict[str, float] = {}
         # Per entity, the first and the last timestamp of each run of readings
         # refused for being ahead of the clock. NOT the watermark: that would
         # stand in the future, and everything measured once the clock is right
@@ -829,6 +838,10 @@ class StateForwarder:
             renamed.get(str(entity_id), str(entity_id))
             for entity_id in (no_room if isinstance(no_room, list) else [])
         } & set(self._entity_ids)
+        self._left_behind = {
+            renamed.get(entity_id, entity_id): stamp
+            for entity_id, stamp in _floats(saved.get("left_behind")).items()
+        }
         ahead = saved.get("ahead")
         for saved_id, spans in (ahead if isinstance(ahead, dict) else {}).items():
             entity_id = renamed.get(str(saved_id), str(saved_id))
@@ -1368,6 +1381,7 @@ class StateForwarder:
             },
             "ahead": {e: [list(span) for span in spans] for e, spans in self._ahead.items()},
             "no_room": sorted(self._no_room),
+            "left_behind": dict(self._left_behind),
             "loss": self.loss.saved(self._marks),
             "save_every": WATERMARK_SAVE_SECONDS,
             "daily_limit": self.daily_limit,
@@ -1586,6 +1600,41 @@ class StateForwarder:
             self._last_sent[entity_id] = max(state.last_updated, last or state.last_updated)
             self._enqueue(state, value)
         self._has_other_key = False
+
+    @callback
+    def _catch_up(self) -> None:
+        """Of each entity whose newest reading was given up: the state it is in, now that readings are taken.
+
+        What the full buffer lets go of while the day's allowance is spent is not
+        read back (:meth:`_forfeit`), nor is it ever where the recorder leaves the
+        entity out; and what an account sends while it is refused is not kept.
+        Nothing more is said of a state that stays. So a door that was shut in
+        the afternoon, and had ten thousand newer readings behind it by midnight,
+        stood open in Tag Historian until somebody opened it again.
+
+        Its state goes with its own time, and once: when it has been answered
+        for, whatever the answer was, the entity is not left behind any more. Not
+        where something of it is held or being read back, which ends with that
+        state. And only while the buffer has room, or it would let go of others
+        for it: there is more after the next batch.
+        """
+        if not self._left_behind:
+            return
+        held = {item.entity_id for item in [*self._queue, *self._backfill, *(self._inflight or [])]}
+        for entity_id in self._entity_ids:
+            if entity_id not in self._left_behind or entity_id in self._unread:
+                continue
+            if entity_id in held or entity_id in self._trailing:
+                continue
+            if len(self._queue) >= MAX_QUEUE_LENGTH:
+                return
+            state = self._present_state(entity_id)
+            value = None if state is None else state_to_value(state.state, state.domain)
+            if state is None or value is None:
+                continue
+            last = self._last_sent.get(entity_id)
+            self._last_sent[entity_id] = max(state.last_updated, last or state.last_updated)
+            self._enqueue(state, value)
 
     @callback
     def _handle_state_change(self, event: Event[EventStateChangedData]) -> None:
@@ -1997,13 +2046,6 @@ class StateForwarder:
         self._note_value(entity_id, state, value)
         line = self._line(entity_id, state, value, stamp)
 
-        if len(self._queue) >= MAX_QUEUE_LENGTH:
-            # Oldest first. During a long outage the recent readings are the
-            # ones worth keeping, and an unbounded queue is an out-of-memory
-            # kill of the whole Home Assistant process rather than a lost hour
-            # of history.
-            self._let_go(self._pop_oldest())
-
         self._queue.append(
             Queued(
                 entity_id,
@@ -2014,6 +2056,16 @@ class StateForwarder:
                 value,
             )
         )
+        if len(self._queue) > MAX_QUEUE_LENGTH:
+            # Oldest first. During a long outage the recent readings are the
+            # ones worth keeping, and an unbounded queue is an out-of-memory
+            # kill of the whole Home Assistant process rather than a lost hour
+            # of history. Not before the new one is in it: the pass that reads
+            # the evicted one back begins at once, and reads what is not held.
+            self._let_go(self._pop_oldest())
+        if entity_id in self._left_behind:
+            # This one makes up for it, also where the clock was put back since.
+            self._left_behind[entity_id] = min(stamp.timestamp(), self._left_behind[entity_id])
         self.stats.queued = self._held()
         self._schedule_flush()
 
@@ -2175,8 +2227,11 @@ class StateForwarder:
         self.stats.dropped_overflow += 1
         self.loss.stands.not_taken(self._recorded_as(item.entity_id))
         self._save_within(WATERMARK_SAVE_SECONDS)
-        if self._over_allowance and self._may_forfeit(item):
+        for_good = self._over_allowance and self._may_forfeit(item)
+        if for_good:
             self._forfeit(item)
+        self._left_behind[item.entity_id] = item.timestamp
+        if for_good:
             return
         # The pass asked for below reads what lies between two runs as well.
         self._drop_empty_segments()
@@ -2205,7 +2260,9 @@ class StateForwarder:
         So the watermark moves over it, as over a reading the API refused, and
         no backfill pass reads it back. It was counted as an eviction. The
         held buffer itself - the newest readings, at most MAX_QUEUE_LENGTH -
-        is still sent when there is room again, as it always was.
+        is still sent when there is room again, as it always was. And where
+        nothing newer of the entity is in it, the state it is in goes then
+        (:meth:`_catch_up`).
         """
         self._acknowledge([item])
 
@@ -3323,6 +3380,9 @@ class StateForwarder:
         """
         for index, item in enumerate(batch):
             stamp, entity_id = item.timestamp, item.entity_id
+            # Not one that was on its way while a newer one was given up.
+            if stamp >= self._left_behind.get(entity_id, math.inf):
+                del self._left_behind[entity_id]
             if index in ahead:
                 self._note_not_taken(item)
                 span = (stamp, stamp)
@@ -3797,6 +3857,7 @@ class StateForwarder:
                 self._save_soon()
         if self._backfill_wanted:
             self._request_backfill()
+        self._catch_up()
 
     def _key_refused(self) -> None:
         """The key stopped working: ask for another, on the one screen that takes it.
@@ -3821,6 +3882,7 @@ class StateForwarder:
     def _allowance_spent(self, why: str, left: int, retry_after: int) -> None:
         """Nothing more is taken today, which has so many seconds left."""
         self.stats.last_error = why
+        self._not_busy()
         self._spent_until = dt_util.utcnow().timestamp() + left
         self._repairs.async_raise_daily_quota_issue(self.hass, self.entry, left)
         self._writes_failing()
@@ -3839,6 +3901,22 @@ class StateForwarder:
         )
         self._writes_failing()
         self._pause(_answered_wait(retry_after))
+
+    def _day_over(self) -> None:
+        """The card of a spent allowance says until when. It goes when that time has come.
+
+        Whatever the next write meets.
+        """
+        if self._spent_until <= dt_util.utcnow().timestamp() + 1:
+            self._repairs.async_clear_daily_quota_issue(self.hass, self.entry)
+
+    def _not_busy(self) -> None:
+        """It refuses for what the account has or is: that is no time in which it was too busy.
+
+        The card that says so also says that nothing about the account has changed.
+        """
+        self._unavailable_since = None
+        self._repairs.async_clear_unavailable_issue(self.hass, self.entry)
 
     def _open_again(self, *, every_tag: bool = False) -> None:
         """What was sent has been looked at reading by reading, so nothing is closed any more.
@@ -3937,7 +4015,8 @@ class StateForwarder:
 
         if result.outcome is WriteOutcome.DAILY_QUOTA:
             self._requeue(batch)
-            self._allowance_spent(result.message, result.retry_after, result.retry_after)
+            left = result.retry_after or _until_midnight()
+            self._allowance_spent(result.message, left, result.retry_after)
             return
 
         if result.outcome in (WriteOutcome.BACK_PRESSURE, WriteOutcome.UNAVAILABLE):
@@ -3957,6 +4036,8 @@ class StateForwarder:
         # Answered for good either way below: the watermark moves over the
         # batch, so the recorder is never asked for it again.
         self._acknowledge(batch)
+        # Nothing is waited out after these, so nothing else looks at the time.
+        self._day_over()
         for item in batch:
             self._note_not_taken(item, again=result.outcome is WriteOutcome.FORBIDDEN)
 
@@ -3964,9 +4045,11 @@ class StateForwarder:
             # Permanent until a person acts. The batch is dropped rather than
             # queued: nothing about waiting changes an unconfirmed email
             # address, and holding readings for days would evict the ones that
-            # arrive once it IS fixed.
+            # arrive once it IS fixed. Then each entity gives its present state.
+            self._left_behind.update({item.entity_id: item.timestamp for item in batch})
             self.stats.dropped_quota += len(batch)
             self.stats.last_error = result.message
+            self._not_busy()
             self._repairs.async_raise_forbidden_issue(
                 self.hass, self.entry, result.message
             )
@@ -4262,9 +4345,6 @@ class StateForwarder:
         """
         self._unsub_timer = None
         self._paused = False
-        if self._spent_until <= dt_util.utcnow().timestamp() + 1:
-            # The card of a spent allowance says until when. That time has come,
-            # whatever the next write meets.
-            self._repairs.async_clear_daily_quota_issue(self.hass, self.entry)
+        self._day_over()
         if self._sendable():
             self._on_flush_due(None)

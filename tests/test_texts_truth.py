@@ -204,13 +204,13 @@ class Spent(Server):
 
 
 MAY_BE_LOST = {
-    "de": "Ältere werden verworfen und gehen in der Regel verloren",
-    "en": "Older ones are dropped and, as a rule, lost",
-    "es": "Las anteriores se descartan y, por lo general, se pierden",
-    "fr": "Les mesures plus anciennes sont abandonnées et, en règle générale, perdues",
-    "pt": "As anteriores são descartadas e, em geral, se perdem",
-    "pt-BR": "As anteriores são descartadas e, em geral, se perdem",
-    "sv": "Äldre kastas och går i regel förlorade",
+    "de": "werden die ältesten davon verworfen und gehen in der Regel verloren",
+    "en": "the oldest of them are dropped and, as a rule, lost",
+    "es": "las más antiguas de ellas se descartan y, por lo general, se pierden",
+    "fr": "entre elles sont abandonnées et, en règle générale, perdues",
+    "pt": "as mais antigas delas são descartadas e, em geral, se perdem",
+    "pt-BR": "as mais antigas delas são descartadas e, em geral, se perdem",
+    "sv": "kastas de äldsta av dem och går i regel förlorade",
 }
 
 
@@ -257,13 +257,13 @@ async def test_what_is_dropped_while_the_allowance_is_spent_may_be_lost(
 
 
 TEN_THOUSAND = {
-    "de": "Die neuesten zehntausend Messwerte",
-    "en": "The newest ten thousand readings",
-    "es": "Las diez mil mediciones más recientes",
-    "fr": "Les dix mille mesures les plus récentes",
-    "pt": "As dez mil leituras mais recentes",
-    "pt-BR": "As dez mil leituras mais recentes",
-    "sv": "De senaste tio tusen mätvärdena",
+    "de": "höchstens zehntausend",
+    "en": "at most ten thousand",
+    "es": "diez mil como máximo",
+    "fr": "dix mille au maximum",
+    "pt": "no máximo dez mil",
+    "pt-BR": "no máximo dez mil",
+    "sv": "högst tiotusen",
 }
 
 

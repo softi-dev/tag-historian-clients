@@ -215,8 +215,12 @@ async def test_the_daily_quota_card_says_when_and_is_right_for_as_long_as_it_sta
         # The answer is some seconds old, or the clock some seconds off.
         ("UTC", "2026-12-28T14:12:22", 35273, "00:00"),
         ("UTC", "2026-12-28T14:11:52", 35273, "00:00"),
+        # Or hours, after a power cut, until it is put right a minute later.
+        ("Europe/Stockholm", "2026-12-28T17:00:00", 4 * 3600, "01:00"),
+        ("Europe/Stockholm", "2026-12-28T23:00:00", 4 * 3600, "01:00"),
         # The clocks go forward, and back, before the day starts over.
         ("America/New_York", "2026-03-08T01:30:00", 81000, "20:00"),
+        ("America/New_York", "2026-03-08T01:29:50", 81000, "20:00"),
         ("America/New_York", "2026-11-01T01:30:00", 81000, "19:00"),
     ],
 )

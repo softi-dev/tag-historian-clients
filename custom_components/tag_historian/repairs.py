@@ -163,18 +163,20 @@ def async_raise_tag_quota_issue(
 
 
 def time_of_day(seconds: float) -> str:
-    """The time it is in so many seconds, where Home Assistant is: "01:00".
+    """The time where Home Assistant is when the allowance starts over, in so many seconds: "01:00".
 
     The card stands for hours. "In about 10 hours" was right when it was
     raised and wrong an hour later.
 
-    To the nearest minute. The answer that says how long is a moment old by
-    now, and rounds up itself: the day that starts over at 01:00 would
-    otherwise do so at 01:00 one time and at 00:59 another. And added up in
-    UTC: the clocks may go forward or back before then.
+    It starts over at midnight, UTC, so it is the one nearest to what the answer
+    says. That answer is a moment old by now. And after a power cut the clock may
+    be hours off when it comes, and be put right a minute later: the card would
+    name a wrong time until then. In UTC first: the clocks may go forward or back
+    before that midnight.
     """
-    at = dt_util.as_local(dt_util.utcnow() + timedelta(seconds=seconds + 30))
-    return f"{at:%H:%M}"
+    noon = dt_util.utcnow() + timedelta(seconds=seconds, hours=12)
+    midnight = noon.replace(hour=0, minute=0, second=0, microsecond=0)
+    return f"{dt_util.as_local(midnight):%H:%M}"
 
 
 @callback
@@ -285,8 +287,21 @@ def async_clear_not_reached_issue(hass: HomeAssistant, entry: ConfigEntry) -> No
 
 @callback
 def async_clear_daily_quota_issue(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """The time it names has come, or there is room before that."""
-    ir.async_delete_issue(hass, DOMAIN, issue_id(entry, ISSUE_DAILY_QUOTA))
+    """The time it names has come, or there is room before that.
+
+    One that somebody has chosen to ignore is not shown, and stays until a
+    reading is taken: Home Assistant forgets with the card that it is ignored,
+    and the next refusal would bring it back.
+    """
+    issue = ir.async_get(hass).async_get_issue(DOMAIN, issue_id(entry, ISSUE_DAILY_QUOTA))
+    if issue is not None and issue.dismissed_version is None:
+        ir.async_delete_issue(hass, DOMAIN, issue.issue_id)
+
+
+@callback
+def async_clear_unavailable_issue(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """It has answered with something else than that it is too busy."""
+    ir.async_delete_issue(hass, DOMAIN, issue_id(entry, ISSUE_SERVICE_UNAVAILABLE))
 
 
 @callback

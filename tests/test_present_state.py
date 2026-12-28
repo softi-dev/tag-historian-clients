@@ -6,19 +6,22 @@ days, a door for as long as nobody opened it - while the setup had said it was
 being sent. What the tests here ask: is it there at once; is it there ONCE,
 whatever happens in between (a reload, a restart, a crash, an outage longer
 than the buffer); does the history import stop where it begins; and is it asked
-for again when the only thing missing was room for its tag.
+for again when the only thing missing was room for its tag. And at the end: is it
+as it is, when what it became was let go of or refused.
 """
 
 # ruff: noqa: F811
 from __future__ import annotations
 
 import asyncio
+import copy
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
@@ -42,6 +45,7 @@ from custom_components.tag_historian.const import (
     CONF_HOST,
     CONF_MIN_INTERVAL,
     DOMAIN,
+    WATERMARK_SAVE_SECONDS,
 )
 
 from .conftest import STUB_ACCOUNT, STUB_QUOTA, make_client
@@ -61,6 +65,8 @@ CLIENT_PATH = "custom_components.tag_historian.TagHistorianClient"
 PRODUCT = "sensor.product_number"
 # What a tag stands at when Tag Historian has been told that its device is gone.
 LOST = "lost"
+# What the forwarder writes down.
+FILE = "tag_historian.test_entry.forwarder"
 
 
 def stood(hass: HomeAssistant, entity_id: str, value, since: timedelta, **attributes) -> float:
@@ -910,3 +916,427 @@ async def test_not_while_the_recorder_is_read_for_the_same_entity(
     forwarder.async_room()
     await drain(hass, freezer, 2)
     assert account.values() == [2.0], "once"
+
+
+# --------------------------------------------------------------------------
+# Let go of, or refused with the account: nothing is left on an older value
+# --------------------------------------------------------------------------
+
+SPENT = WriteResult(WriteOutcome.DAILY_QUOTA, retry_after=3600, message="spent")
+FORBIDDEN = WriteResult(WriteOutcome.FORBIDDEN, message="Email address not verified")
+
+
+def closed(account: Account, answer: WriteResult) -> None:
+    async def no(_body: str) -> WriteResult:
+        return answer
+
+    account.before = no
+
+
+def of(account: Account, tag: str) -> list[tuple[float, int]]:
+    return [(value, at) for name, value, at in account.readings if name == tag]
+
+
+@pytest.fixture
+def shut(hass: HomeAssistant, account: Account, chosen, recorder, freezer, monkeypatch):
+    """A door is shut while the allowance is spent, and has then more behind it than the buffer holds."""
+
+    async def _shut():
+        monkeypatch.setattr(forwarder_module, "MAX_QUEUE_LENGTH", 4)
+        freezer.move_to(T0)
+        stood(hass, DOOR, "on", timedelta(minutes=5))
+        stood(hass, POWER, 10, timedelta(minutes=1))
+        entry = await chosen(DOOR, POWER, min_interval=0)
+        await pass_time(hass, freezer, 5)
+        closed(account, SPENT)
+        await put(hass, recorder, freezer, DOOR, "off")
+        at = int(dt_util.utcnow().timestamp())
+        await pass_time(hass, freezer, 5)
+        for value in range(11, 17):
+            await put(hass, recorder, freezer, POWER, value)
+        assert [value for value, _ in of(account, DOOR)] == [1.0]
+        assert entry.runtime_data.forwarder.stats.dropped_overflow == 3, "the door, and two more"
+        return entry, at
+
+    return _shut
+
+
+@pytest.mark.parametrize("meanwhile", ["nothing", "a reload", "a crash"])
+async def test_a_door_shut_while_the_allowance_was_spent_does_not_stand_open_after_it(
+    hass: HomeAssistant, account: Account, shut, freezer, hass_storage, meanwhile: str
+) -> None:
+    """It was let go of for good, and Home Assistant says nothing more of a door that stays shut."""
+    entry, at = await shut()
+    if meanwhile == "a reload":
+        assert await hass.config_entries.async_reload(entry.entry_id)
+    elif meanwhile == "a crash":
+        await pass_time(hass, freezer, WATERMARK_SAVE_SECONDS + 1)
+        disk = copy.deepcopy(hass_storage[FILE])
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        hass_storage[FILE] = disk  # as it was last written: without the buffer
+        assert await hass.config_entries.async_setup(entry.entry_id)
+    account.before = None
+    for _ in range(8):
+        await pass_time(hass, freezer, 900)
+    assert of(account, DOOR)[1:] == [(0.0, at)], "once, and with the time at which it was shut"
+    assert [value for value, _ in of(account, POWER)] == [10.0, 13.0, 14.0, 15.0, 16.0]
+
+    for value in ("20", "21"):
+        hass.states.async_set(POWER, value)
+        await pass_time(hass, freezer, 20)
+    assert len(of(account, DOOR)) == 2, "and not once more with every batch"
+
+
+async def test_where_something_newer_is_held_that_is_what_goes(
+    hass: HomeAssistant, account: Account, shut, recorder, freezer
+) -> None:
+    await shut()
+    await put(hass, recorder, freezer, DOOR, "on")
+    await put(hass, recorder, freezer, DOOR, "off")
+    account.before = None
+    for _ in range(5):
+        await pass_time(hass, freezer, 900)
+    assert [value for value, _ in of(account, DOOR)] == [1.0, 1.0, 0.0]
+
+
+async def test_where_the_interval_holds_one_back_that_is_what_goes(
+    hass: HomeAssistant, account: Account, chosen, recorder, freezer, monkeypatch
+) -> None:
+    """Sent as the state it is in as well, it would come twice, and the first time too soon."""
+    freezer.move_to(T0)
+    still = [f"sensor.valve_{number}" for number in range(4)]
+    for entity_id in [DOOR, *still]:
+        stood(hass, entity_id, "on" if entity_id == DOOR else 1, timedelta(minutes=5))
+    entry = await chosen(DOOR, *still, min_interval=60)
+    await pass_time(hass, freezer, 5)
+    monkeypatch.setattr(forwarder_module, "MAX_QUEUE_LENGTH", 4)
+    closed(account, SPENT)
+    await put(hass, recorder, freezer, DOOR, "off", 5)
+    off = int(dt_util.utcnow().timestamp())
+    await pass_time(hass, freezer, 5)
+    for entity_id in still:
+        await put(hass, recorder, freezer, entity_id, 2, 5)
+    await put(hass, recorder, freezer, DOOR, "on", 5)
+    on = int(dt_util.utcnow().timestamp())
+    assert entry.runtime_data.forwarder.stats.dropped_overflow == 1
+
+    account.before = None
+    entry.runtime_data.forwarder.async_quota_read(STUB_QUOTA)
+    for _ in range(3):
+        await pass_time(hass, freezer, 3)
+    assert len(account.readings) == 5 + 4
+    while dt_util.utcnow().timestamp() < off + 70:
+        await pass_time(hass, freezer, 5)
+    assert of(account, DOOR)[1:] == [(1.0, on)]
+
+
+async def test_one_that_is_renamed_meanwhile_gives_its_state_under_the_new_name(
+    hass: HomeAssistant, account: Account, shut, freezer, monkeypatch
+) -> None:
+    nothing = AsyncMock(return_value=None)
+    monkeypatch.setattr("custom_components.tag_historian.history.async_last_recorded", nothing)
+    new = "binary_sensor.garden_door"
+    er.async_get(hass).async_get_or_create(
+        "binary_sensor", "test", "door", suggested_object_id="back_door"
+    )
+    entry, _ = await shut()
+    entry.runtime_data.client.async_get_tag_index.return_value = {DOOR: DOOR}
+    er.async_get(hass).async_update_entity(DOOR, new_entity_id=new)
+    hass.states.async_remove(DOOR)
+    at = int(stood(hass, new, "off", timedelta(seconds=30)))
+    await pass_time(hass, freezer, 5)
+    assert set(entry.options[CONF_ENTITIES]) == {new, POWER}
+
+    account.before = None
+    for _ in range(8):
+        await pass_time(hass, freezer, 900)
+    assert of(account, DOOR)[1:] == [(0.0, at)]
+
+
+@pytest.mark.parametrize("in_time", [True, False])
+async def test_a_stop_while_the_first_batch_is_on_its_way_neither_doubles_nor_loses_it(
+    hass: HomeAssistant, account: Account, shut, freezer, monkeypatch, in_time: bool
+) -> None:
+    """The answer to that batch is what says that there is room. It comes while all is being put away."""
+    if not in_time:
+        monkeypatch.setattr(forwarder_module, "INFLIGHT_WAIT_SECONDS", -1)
+    entry, at = await shut()
+    answers = asyncio.Event()
+
+    async def slowly(_body: str) -> None:
+        await answers.wait()
+
+    account.before = slowly
+    freezer.tick(timedelta(seconds=3600))
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await spin(20)
+    stop = hass.async_create_task(hass.config_entries.async_unload(entry.entry_id))
+    await spin(20)
+    if in_time:
+        answers.set()
+    await stop
+    answers.set()
+    account.before = None
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    freezer.tick(timedelta(seconds=60))
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    for value in ("20", "21"):
+        hass.states.async_set(POWER, value)
+        for _ in range(4):
+            await pass_time(hass, freezer, 40)
+    assert of(account, DOOR)[1:] == [(0.0, at)]
+    assert [value for value, _ in of(account, POWER)][-6:] == [13.0, 14.0, 15.0, 16.0, 20.0, 21.0]
+
+
+@pytest.mark.parametrize("keeps", [True, False], ids=["it is recorded", "it is left out"])
+async def test_nor_by_an_outage_whatever_the_recorder_leaves_out(
+    hass: HomeAssistant, account: Account, chosen, recorder, freezer, monkeypatch, keeps: bool
+) -> None:
+    """What the full buffer lets go of is read back. Of one that is not recorded there is nothing to read."""
+    monkeypatch.setattr(forwarder_module, "MAX_QUEUE_LENGTH", 4)
+    freezer.move_to(T0)
+    stood(hass, DOOR, "on", timedelta(minutes=5))
+    stood(hass, POWER, 10, timedelta(minutes=1))
+    await chosen(DOOR, POWER, min_interval=0)
+    await pass_time(hass, freezer, 5)
+    account.down = True
+    freezer.tick(timedelta(seconds=20))
+    hass.states.async_set(DOOR, "off")
+    at = int(dt_util.utcnow().timestamp())
+    if keeps:
+        recorder.record(DOOR, "off", dt_util.utcnow())
+    for value in range(11, 18):
+        await put(hass, recorder, freezer, POWER, value)
+
+    account.down = False
+    for _ in range(30):
+        await pass_time(hass, freezer, 5)
+    assert of(account, DOOR)[1:] == [(0.0, at)]
+    assert [value for value, _ in of(account, POWER)] == [float(value) for value in range(10, 18)]
+
+
+async def test_one_that_pushes_out_its_own_older_one_is_not_read_back_as_well(
+    hass: HomeAssistant, account: Account, chosen, recorder, freezer, monkeypatch
+) -> None:
+    """The older one is read back, up to where what is held begins. The newer one is held: it is on its way there."""
+    freezer.move_to(T0)
+    level, *others = [f"sensor.level_{number}" for number in range(4)]
+    for entity_id in [level, *others]:
+        stood(hass, entity_id, 1, timedelta(minutes=5))
+    entry = await chosen(level, *others, min_interval=60)
+    await pass_time(hass, freezer, 70)
+    monkeypatch.setattr(forwarder_module, "MAX_QUEUE_LENGTH", 4)
+    account.down = True
+    await put(hass, recorder, freezer, level, 2, 5)
+    await put(hass, recorder, freezer, level, 3, 5)  # held back until its minute is up
+    for entity_id in others:
+        await put(hass, recorder, freezer, entity_id, 2, 5)
+    assert entry.runtime_data.forwarder.stats.dropped_overflow == 0
+    await drain(hass, freezer, 2)
+    assert entry.runtime_data.forwarder.stats.dropped_overflow == 1, "its own, the oldest"
+
+    account.down = False
+    await drain(hass, freezer, 60)
+    assert [value for value, _ in of(account, level)] == [1.0, 2.0, 3.0]
+
+
+async def test_one_that_is_read_back_ends_on_the_state_it_is_in_by_itself(
+    hass: HomeAssistant, account: Account, chosen, recorder, freezer, monkeypatch, hass_storage
+) -> None:
+    """Read in parts, as there is room. Between two of them nothing of it is held, and it is not done."""
+    monkeypatch.setattr(forwarder_module, "MAX_QUEUE_LENGTH", 4)
+    monkeypatch.setattr(forwarder_module, "BACKFILL_BATCH_SIZE", 2)
+    freezer.move_to(T0)
+    stood(hass, DOOR, "on", timedelta(minutes=5))
+    stood(hass, POWER, 10, timedelta(minutes=1))
+    entry = await chosen(DOOR, POWER, min_interval=0)
+    await pass_time(hass, freezer, 5)
+    account.down = True
+    for value in ("off", "on", "off", "on", "off"):
+        await put(hass, recorder, freezer, DOOR, value)
+    for value in range(11, 16):
+        await put(hass, recorder, freezer, POWER, value)
+
+    await drain(hass, freezer, 10)
+    disk = copy.deepcopy(hass_storage[FILE])
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    hass_storage[FILE] = disk  # a crash: there is room in the buffer, for it is empty
+    account.down = False
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await drain(hass, freezer, 30)
+    assert [value for value, _ in of(account, DOOR)] == [1.0, 0.0, 1.0, 0.0, 1.0, 0.0]
+    assert [value for value, _ in of(account, POWER)] == [float(value) for value in range(10, 16)]
+
+
+async def test_one_given_up_while_an_older_one_is_on_its_way_is_made_up_for_all_the_same(
+    hass: HomeAssistant, account: Account, chosen, recorder, freezer, monkeypatch
+) -> None:
+    """The answer to the older one says nothing of the newer."""
+    monkeypatch.setattr(forwarder_module, "MAX_QUEUE_LENGTH", 4)
+    freezer.move_to(T0)
+    stood(hass, DOOR, "on", timedelta(minutes=5))
+    stood(hass, POWER, 10, timedelta(minutes=1))
+    await chosen(DOOR, POWER, min_interval=0)
+    await pass_time(hass, freezer, 5)
+    closed(account, SPENT)
+    await put(hass, recorder, freezer, DOOR, "off")
+    shut_at = int(dt_util.utcnow().timestamp())
+    await pass_time(hass, freezer, 5)
+
+    answers = asyncio.Event()
+
+    async def slowly(_body: str) -> None:
+        await answers.wait()
+
+    account.before = slowly
+    freezer.tick(timedelta(seconds=3600))
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await spin(20)
+    await put(hass, recorder, freezer, DOOR, "on", 1)
+    open_at = int(dt_util.utcnow().timestamp())
+    for value in range(11, 15):
+        await put(hass, recorder, freezer, POWER, value, 1)
+    answers.set()
+    account.before = None
+    for _ in range(10):
+        await pass_time(hass, freezer, 5)
+    assert of(account, DOOR)[1:] == [(0.0, shut_at), (1.0, open_at)]
+
+
+async def test_with_the_clock_put_back_meanwhile_it_is_made_up_for_once(
+    hass: HomeAssistant, account: Account, shut, freezer
+) -> None:
+    """The newer one is stamped before the one given up. It must not go with every batch for that."""
+    entry, _ = await shut()
+    freezer.move_to(dt_util.utcnow() - timedelta(hours=2))
+    hass.states.async_set(DOOR, "on")
+    at = int(dt_util.utcnow().timestamp())
+    await hass.async_block_till_done()
+    account.before = None
+    entry.runtime_data.forwarder.async_quota_read(STUB_QUOTA)
+    for value in range(20, 26):
+        await pass_time(hass, freezer, 5)
+        hass.states.async_set(POWER, str(value))
+    await pass_time(hass, freezer, 5)
+    assert of(account, DOOR)[1:] == [(1.0, at)]
+
+
+async def test_one_no_longer_chosen_is_not_sent_for_it(
+    hass: HomeAssistant, account: Account, shut, freezer
+) -> None:
+    entry, _ = await shut()
+    hass.config_entries.async_update_entry(entry, options={**entry.options, CONF_ENTITIES: [POWER]})
+    account.before = None
+    for _ in range(8):
+        await pass_time(hass, freezer, 900)
+    assert len(of(account, POWER)) == 5
+    assert len(of(account, DOOR)) == 1
+
+
+async def test_one_that_is_away_then_says_so_itself_when_it_is_back(
+    hass: HomeAssistant, account: Account, shut, freezer
+) -> None:
+    await shut()
+    hass.states.async_set(DOOR, "unavailable")
+    account.before = None
+    for _ in range(5):
+        await pass_time(hass, freezer, 900)
+    assert [value for value, _ in of(account, DOOR)] == [1.0], "there is no state to send"
+    hass.states.async_set(DOOR, "off")
+    for value in ("20", "21"):
+        hass.states.async_set(POWER, value)
+        await pass_time(hass, freezer, 20)
+    assert [value for value, _ in of(account, DOOR)] == [1.0, 0.0]
+
+
+async def test_what_is_refused_of_it_is_not_sent_over_and_over(
+    hass: HomeAssistant, account: Account, shut, freezer
+) -> None:
+    """A batch taken in part is a batch taken, and would ask for it again."""
+    await shut()
+    tried: list[str] = []
+
+    async def not_the_door(body: str) -> WriteResult | None:
+        if "entity_id=back_door" not in body:
+            return None
+        tried.append(body)
+        return WriteResult(WriteOutcome.PARTIAL_REFUSED, message="ahead", refused_ahead=1)
+
+    account.before = not_the_door
+    for _ in range(5):
+        await pass_time(hass, freezer, 900)
+    for value in range(20, 30):
+        hass.states.async_set(POWER, str(value))
+        await pass_time(hass, freezer, 20)
+    assert len(tried) == 1
+
+
+async def test_the_full_buffer_lets_go_of_nothing_for_it(
+    hass: HomeAssistant, account: Account, chosen, recorder, freezer, monkeypatch
+) -> None:
+    """They come in as there is room, in the pace the held ones go."""
+    monkeypatch.setattr(forwarder_module, "MAX_POINTS_PER_REQUEST", 1)
+    freezer.move_to(T0)
+    still = [f"sensor.valve_{number}" for number in range(6)]
+    for entity_id in still:
+        stood(hass, entity_id, 1, timedelta(minutes=5))
+    stood(hass, POWER, 10, timedelta(minutes=1))
+    entry = await chosen(*still, POWER, min_interval=0)
+    for _ in range(12):
+        await pass_time(hass, freezer, 5)
+    assert len(account.readings) == 7
+    monkeypatch.setattr(forwarder_module, "MAX_QUEUE_LENGTH", 4)
+    closed(account, SPENT)
+    for entity_id in still:
+        await put(hass, recorder, freezer, entity_id, 2)
+        await pass_time(hass, freezer, 2)
+    for value in range(11, 15):
+        await put(hass, recorder, freezer, POWER, value)
+    stats = entry.runtime_data.forwarder.stats
+    assert stats.dropped_overflow == 6
+
+    account.before = None
+    for _ in range(4):
+        await pass_time(hass, freezer, 900)
+    for _ in range(30):
+        await pass_time(hass, freezer, 5)
+    assert stats.dropped_overflow == 6
+    assert [value for value, _ in of(account, POWER)] == [10.0, 11.0, 12.0, 13.0, 14.0]
+    assert [account.shown(entity_id) for entity_id in still] == [2.0] * 6
+    assert len(account.readings) == 7 + 4 + 6
+
+
+@pytest.mark.parametrize("from_the_start", [True, False])
+async def test_an_account_that_was_refused_has_everything_as_it_is_once_it_is_not(
+    hass: HomeAssistant, account: Account, chosen, freezer, from_the_start: bool
+) -> None:
+    """An address that is not confirmed: what is sent meanwhile is not kept, and not read back."""
+    freezer.move_to(T0)
+    shut_at = int(stood(hass, DOOR, "off", timedelta(hours=5)))
+    product_at = int(stood(hass, PRODUCT, 33, timedelta(days=3)))
+    stood(hass, POWER, 10, timedelta(minutes=1))
+    if from_the_start:
+        closed(account, FORBIDDEN)
+    await chosen(DOOR, PRODUCT, POWER, min_interval=0)
+    await pass_time(hass, freezer, 5)
+    if not from_the_start:
+        assert len(account.readings) == 3
+        closed(account, FORBIDDEN)
+        hass.states.async_set(DOOR, "on")
+        hass.states.async_set(PRODUCT, "34")
+        await hass.async_block_till_done()
+        shut_at = product_at = int(dt_util.utcnow().timestamp())
+        await pass_time(hass, freezer, 5)
+    before = len(account.readings)
+
+    account.before = None
+    await pass_time(hass, freezer, 60)
+    assert len(account.readings) == before, "nobody has said that it is open again"
+    hass.states.async_set(POWER, "11")
+    for _ in range(3):
+        await pass_time(hass, freezer, 5)
+    door, product = (0.0, 33.0) if from_the_start else (1.0, 34.0)
+    assert of(account, DOOR)[-1] == (door, shut_at)
+    assert of(account, PRODUCT)[-1] == (product, product_at)
+    assert len(account.readings) == before + 3

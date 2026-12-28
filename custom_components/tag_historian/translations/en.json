@@ -181,7 +181,7 @@
     },
     "daily_quota_exceeded": {
       "title": "Tag Historian daily reading limit reached",
-      "description": "Your account has used its reading allowance for today, so Tag Historian is refusing new data until the limit resets at {time}. The newest ten thousand readings are held until then, through a restart too. Older ones are dropped and, as a rule, lost. The ones that are held count against the allowance of the day they are sent.\n\nTo keep this from happening again, send fewer readings (under Configure, raise \"Minimum seconds between readings\" or untick some entities) or move to a plan with a larger allowance. With a larger allowance, sending starts again within about a quarter of an hour."
+      "description": "Your account has used its reading allowance for today, so Tag Historian is refusing new data until the limit resets at {time}. Readings are held until then, through a restart too, but at most ten thousand: if more are waiting, the oldest of them are dropped and, as a rule, lost. The ones that are held count against the allowance of the day they are sent.\n\nTo keep this from happening again, send fewer readings (under Configure for this integration, raise \"Minimum seconds between readings\" or untick some entities) or move to a plan with a larger allowance. With a larger allowance, sending starts again within about a quarter of an hour."
     },
     "write_forbidden": {
       "title": "Tag Historian is not accepting data from this account",

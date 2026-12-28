@@ -964,7 +964,7 @@ Everything below that needs your attention shows up in **Settings → Repairs**.
 |---|---|
 | Your API key was revoked | Asks for a new one through Home Assistant's normal re-authentication card, and stops retrying the dead key meanwhile. With another key each entity sends the state it is in once more |
 | Some readings exceed your plan's series count | Names the series, counts the readings that were lost, keeps sending everything else, and offers to reopen the picker so you can deselect. Within a quarter of an hour of there being room again, each of them sends the state it is in, without waiting for it to change |
-| Today's reading allowance is spent | Holds the newest readings — through a restart too — and waits as long as the API asks; it does not hammer a closed door. What no longer fits in the buffer meanwhile is over the allowance: counted, and as a rule not sent later. If you move to a plan with a larger allowance, it sees that within about a quarter of an hour and sends again, or at once if you reload the integration |
+| Today's reading allowance is spent | Holds the newest readings — through a restart too — and waits as long as the API asks; it does not hammer a closed door. What no longer fits in the buffer meanwhile is over the allowance: counted, and as a rule not sent later. But no entity is left on an older value for it: the state it is in is sent when there is room again. If you move to a plan with a larger allowance, it sees that within about a quarter of an hour and sends again, or at once if you reload the integration |
 | Tag Historian is busy, cannot check your key just now, or cannot be reached | Holds the readings and tries again. When Tag Historian answered (busy, or unable to take them just now: `429` or `503`), it waits as long as the API asks (half a minute when the answer names no wait, as a gateway's `503` may not), and raises a card only if that goes on for half an hour; that card never mentions your plan, because this is not about your plan. When nothing answers at all (your network or the host is down), or a gateway in front of Tag Historian answers `502` or `504` in its place, there is no wait to honour: it tries again half a minute after each failed attempt and raises no card (but for a start at which nothing answers for half an hour); the `last_error` attribute on the **readings dropped** sensor says why. A key Tag Historian could not check (it answers `503` with reason `sign_in_unavailable`) is not a key it refused (`401`), and the integration never asks you for a new one for it |
 | Tag Historian answers with an error of its own (`500`, or anything else that says nothing about the readings) | Holds the readings and tries again half a minute later, in smaller and smaller batches - asking first whether the batch was stored after all. A single reading that gets an error every time while another is taken is let go of and counted as `dropped_over_quota`; so is, after an hour of it, one that others wait behind and there is none to try beside. While nothing but errors comes back, whatever is sent, it goes on trying, and lets go of a batch, counted, only after a day of that. A card is raised when it has gone on for half an hour |
 | The machine's clock is ahead | Tag Historian does not store a reading stamped more than ten minutes ahead of its own clock. The integration counts it as `dropped_ahead_of_clock` and writes a warning with both times in the log, at most once an hour; it raises no card and does not send the reading again. The other readings are stored. Once the clock is right, new readings go through at once, and an entity a [production line](#while-a-production-line-stands-still) goes by has the state it is in sent once more |
@@ -1046,17 +1046,18 @@ make up for it afterwards: a time in which nothing changed and nothing got
 through is a gap in Tag Historian, not a line that stood still. A device that was
 lost meanwhile is marked once the connection is back, with the time it was lost.
 
-What it reads back is what the recorder still has: Home Assistant purges
-states after 10 days by default, and an entity you have excluded from the
-recorder has nothing to read back. And readings let go of while today's
-allowance is spent are, as a rule, not read back. Those are over the allowance, not
-lost to an outage, and reading them back at midnight would put the new day's
-readings behind them — every day, for an account that sends more than its
-allowance. The buffer still holds the newest of them and sends those when there
-is room again. (Two exceptions: an entity that is still catching up on an
-earlier outage when the allowance runs out has its readings read back as
-usual, so none of that outage is lost. And after a restart or a reload while the
-allowance is spent, readings let go of from then on may be read back too.)
+What it reads back is what the recorder still has: Home Assistant purges states
+after 10 days by default, and an entity you have excluded from the recorder has
+nothing to read back: of that one, the state it is in is sent. And readings let
+go of while today's allowance is spent are, as a rule, not read back. Those are
+over the allowance, not lost to an outage, and reading them back at midnight
+would put the new day's readings behind them — every day, for an account that
+sends more than its allowance. The buffer still holds the newest of them and
+sends those when there is room again. (Two exceptions: an entity that is still
+catching up on an earlier outage when the allowance runs out has its readings
+read back as usual, so none of that outage is lost. And after a restart or a
+reload while the allowance is spent, readings let go of from then on may be read
+back too.)
 
 It does not re-send a reading Tag Historian may already have. If Home Assistant
 did not shut down cleanly — a crash, a power cut — Tag Historian is asked what
